@@ -78,10 +78,22 @@ function writeAccessLog(entry) {
   }
 }
 
+// Headers whose values must never appear in logs (client credentials, cache API key, forwarded headers)
+const SENSITIVE_HEADERS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key"]);
+function redactHeaders(headers) {
+  const out = {};
+  for (const [name, value] of Object.entries(headers)) {
+    out[name] = SENSITIVE_HEADERS.has(name.toLowerCase()) ? "***" : value;
+  }
+  return out;
+}
+
 // Add request logging middleware
 app.use((req, res, next) => {
+  // Set CORS on every response, including errors, so browser clients can read error statuses
+  res.setHeader("Access-Control-Allow-Origin", "*");
   logInfo(`${req.method} ${req.url}`);
-  logTrace(`Request headers:`, req.headers);
+  if (currentLogLevel <= logLevels.TRACE) logTrace(`Request headers:`, redactHeaders(req.headers));
   logDebug(`Request path: ${req.path}`);
   logDebug(`Request params:`, req.params);
 
@@ -106,43 +118,215 @@ app.use((req, res, next) => {
   next();
 });
 
-// Parse URL_PATTERNS or URL_PATTERN from env
+// Service configuration sources (exactly one must be set):
+//   CONFIG_FILE   - path to a JSON file containing a list of services
+//   URL_PATTERNS  - a JSON list of services, or the legacy "NAME=URL|cache:N,NAME2=URL2" string
+//   URL_PATTERN   - a single pattern served at the root (service name "DEFAULT")
+const CONFIG_FILE = process.env.CONFIG_FILE;
 const URL_PATTERNS_ENV = process.env.URL_PATTERNS;
 const URL_PATTERN_ENV = process.env.URL_PATTERN;
 const USE_POSITIONAL_PARAMS = process.env.USE_POSITIONAL_PARAMS === "true";
 
-// Error handling: cannot use both URL_PATTERNS and URL_PATTERN
-if (URL_PATTERNS_ENV && URL_PATTERN_ENV) {
-  logError("❌ Cannot use both URL_PATTERNS and URL_PATTERN environment variables. Use only one.");
+const configSources = [
+  CONFIG_FILE && "CONFIG_FILE",
+  URL_PATTERNS_ENV && "URL_PATTERNS",
+  URL_PATTERN_ENV && "URL_PATTERN",
+].filter(Boolean);
+
+if (configSources.length > 1) {
+  logError(`❌ Only one of CONFIG_FILE, URL_PATTERNS or URL_PATTERN may be set (found: ${configSources.join(", ")})`);
   process.exit(1);
 }
 
-// Error handling: at least one must be provided
-if (!URL_PATTERNS_ENV && !URL_PATTERN_ENV) {
-  logError("❌ Missing required environment variable: URL_PATTERNS or URL_PATTERN");
+if (configSources.length === 0) {
+  logError("❌ Missing service configuration: set CONFIG_FILE, URL_PATTERNS or URL_PATTERN");
   process.exit(1);
 }
+
+// Multi-service mode serves /service/<name>/...; single URL_PATTERN mode serves from the root
+const MULTI_SERVICE = !URL_PATTERN_ENV;
 
 const URL_PATTERNS = {};
-
-if (URL_PATTERNS_ENV) {
-  // Parse multiple patterns: SERVICE=URL,SERVICE2=URL2
-  for (const entry of URL_PATTERNS_ENV.split(",")) {
-    const [key, url] = entry.split("=");
-    if (key && url) URL_PATTERNS[key] = url;
-  }
-} else if (URL_PATTERN_ENV) {
-  // Single pattern: use "DEFAULT" as the service key
-  URL_PATTERNS["DEFAULT"] = URL_PATTERN_ENV;
-}
-
-// Parse cache timeouts for each pattern
 const CACHE_TIMEOUTS = {};
 const CHUNKED_SIZES = {};
-for (const [service, pattern] of Object.entries(URL_PATTERNS)) {
+const SERVICE_HEADERS = {}; // service -> resolved headers sent upstream (may contain secrets: never log)
+const SERVICE_HEADER_TEMPLATES = {}; // service -> header templates as written in config (safe to log when env-based)
+const SERVICE_FORWARD_HEADERS = {}; // service -> lower-cased client request header names passed through to upstream
+let CONFIG_SOURCE_DESCRIPTION;
+
+// Resolve ${ENV_VAR} references in a header value. Returns { value, missing[] }.
+const ENV_REF_REGEX = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+function resolveEnvRefs(template) {
+  const missing = [];
+  const value = template.replace(ENV_REF_REGEX, (_, name) => {
+    if (process.env[name] === undefined || process.env[name] === "") {
+      missing.push(name);
+      return "";
+    }
+    return process.env[name];
+  });
+  return { value, missing };
+}
+
+// Describe a header value for logs without revealing secrets
+function describeHeaderValue(template) {
+  return /\$\{[A-Za-z_][A-Za-z0-9_]*\}/.test(template) ? template : "*** (literal value)";
+}
+
+// RFC 7230 header field-name characters
+const HEADER_NAME_REGEX = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+
+// Service names become URL path segments and cache directory names, so keep them simple
+const SERVICE_NAME_REGEX = /^[A-Za-z0-9_.-]+$/;
+
+// Validate and load a JSON list of service definitions:
+//   [{ "name": "github", "url": "https://...", "cache": 300, "chunked_size": 16384 }, ...]
+function loadJsonServices(services, sourceLabel) {
+  if (!Array.isArray(services)) {
+    logError(`❌ ${sourceLabel}: expected a JSON array of services, got ${services === null ? "null" : typeof services}`);
+    process.exit(1);
+  }
+
+  const errors = [];
+  const allowedFields = new Set(["name", "url", "cache", "chunked_size", "description", "headers", "forward_headers"]);
+
+  services.forEach((svc, index) => {
+    const where = `service #${index + 1}${svc && typeof svc.name === "string" ? ` ("${svc.name}")` : ""}`;
+
+    if (!svc || typeof svc !== "object" || Array.isArray(svc)) {
+      errors.push(`${where}: must be an object`);
+      return;
+    }
+    if (typeof svc.name !== "string" || !SERVICE_NAME_REGEX.test(svc.name) || /^\.+$/.test(svc.name)) {
+      errors.push(`${where}: "name" is required and may only contain letters, numbers, "_", "." and "-"`);
+      return;
+    }
+    if (URL_PATTERNS[svc.name] !== undefined) {
+      errors.push(`${where}: duplicate service name`);
+      return;
+    }
+    if (typeof svc.url !== "string" || !svc.url.trim()) {
+      errors.push(`${where}: "url" is required and must be a non-empty string`);
+      return;
+    }
+    for (const field of ["cache", "chunked_size"]) {
+      if (svc[field] !== undefined && !(Number.isInteger(svc[field]) && svc[field] >= 0)) {
+        errors.push(`${where}: "${field}" must be a non-negative integer`);
+      }
+    }
+    const resolvedHeaders = {};
+    if (svc.headers !== undefined) {
+      if (!svc.headers || typeof svc.headers !== "object" || Array.isArray(svc.headers)) {
+        errors.push(`${where}: "headers" must be an object of header names to string values`);
+      } else {
+        for (const [headerName, template] of Object.entries(svc.headers)) {
+          if (!HEADER_NAME_REGEX.test(headerName)) {
+            errors.push(`${where}: invalid header name "${headerName}"`);
+            continue;
+          }
+          if (typeof template !== "string") {
+            errors.push(`${where}: header "${headerName}" must be a string`);
+            continue;
+          }
+          const { value, missing } = resolveEnvRefs(template);
+          if (missing.length > 0) {
+            errors.push(`${where}: header "${headerName}" references unset environment variable(s): ${missing.join(", ")}`);
+            continue;
+          }
+          resolvedHeaders[headerName] = value;
+        }
+      }
+    }
+
+    const forwardHeaders = [];
+    if (svc.forward_headers !== undefined) {
+      if (!Array.isArray(svc.forward_headers)) {
+        errors.push(`${where}: "forward_headers" must be an array of header names`);
+      } else {
+        for (const headerName of svc.forward_headers) {
+          if (typeof headerName !== "string" || !HEADER_NAME_REGEX.test(headerName)) {
+            errors.push(`${where}: invalid forward_headers entry ${JSON.stringify(headerName)}`);
+          } else if (!forwardHeaders.includes(headerName.toLowerCase())) {
+            forwardHeaders.push(headerName.toLowerCase());
+          }
+        }
+      }
+    }
+
+    const unknown = Object.keys(svc).filter((k) => !allowedFields.has(k));
+    if (unknown.length > 0) {
+      logWarn(`⚠️  ${sourceLabel}: ${where} has unknown field(s) ignored: ${unknown.join(", ")}`);
+    }
+
+    URL_PATTERNS[svc.name] = svc.url.trim();
+    CACHE_TIMEOUTS[svc.name] = svc.cache ?? 0;
+    CHUNKED_SIZES[svc.name] = svc.chunked_size ?? 0;
+    if (Object.keys(resolvedHeaders).length > 0) {
+      SERVICE_HEADERS[svc.name] = resolvedHeaders;
+      SERVICE_HEADER_TEMPLATES[svc.name] = svc.headers;
+    }
+    if (forwardHeaders.length > 0) {
+      SERVICE_FORWARD_HEADERS[svc.name] = forwardHeaders;
+      // Forwarded values are client credentials more often than not: keep them out of logs
+      forwardHeaders.forEach((h) => SENSITIVE_HEADERS.add(h));
+    }
+  });
+
+  if (errors.length > 0) {
+    logError(`❌ Invalid service configuration in ${sourceLabel}:`);
+    errors.forEach((e) => logError(`   - ${e}`));
+    process.exit(1);
+  }
+  if (Object.keys(URL_PATTERNS).length === 0) {
+    logError(`❌ ${sourceLabel}: no services defined`);
+    process.exit(1);
+  }
+}
+
+function parseJsonOrExit(text, sourceLabel) {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    logError(`❌ ${sourceLabel}: invalid JSON - ${err.message}`);
+    process.exit(1);
+  }
+}
+
+// Legacy string patterns carry their options inline: URL|cache:N|chunked_size:N
+function addLegacyPattern(service, pattern) {
   CACHE_TIMEOUTS[service] = parseCacheTimeout(pattern);
   CHUNKED_SIZES[service] = parseChunkedSize(pattern);
   URL_PATTERNS[service] = removeConfigFlags(pattern);
+}
+
+if (CONFIG_FILE) {
+  let text;
+  try {
+    text = fs.readFileSync(CONFIG_FILE, "utf8");
+  } catch (err) {
+    logError(`❌ CONFIG_FILE: unable to read ${CONFIG_FILE} - ${err.message}`);
+    process.exit(1);
+  }
+  loadJsonServices(parseJsonOrExit(text, `CONFIG_FILE (${CONFIG_FILE})`), `CONFIG_FILE (${CONFIG_FILE})`);
+  CONFIG_SOURCE_DESCRIPTION = `CONFIG_FILE (${CONFIG_FILE})`;
+} else if (URL_PATTERNS_ENV && URL_PATTERNS_ENV.trim().startsWith("[")) {
+  loadJsonServices(parseJsonOrExit(URL_PATTERNS_ENV, "URL_PATTERNS"), "URL_PATTERNS");
+  CONFIG_SOURCE_DESCRIPTION = "URL_PATTERNS (JSON)";
+} else if (URL_PATTERNS_ENV) {
+  // Legacy format: SERVICE=URL,SERVICE2=URL2
+  for (const entry of URL_PATTERNS_ENV.split(",")) {
+    // Split on the first "=" only — URLs may contain "=" in their query string
+    const eq = entry.indexOf("=");
+    if (eq <= 0) continue;
+    const key = entry.slice(0, eq).trim();
+    const url = entry.slice(eq + 1).trim();
+    if (key && url) addLegacyPattern(key, url);
+  }
+  CONFIG_SOURCE_DESCRIPTION = "URL_PATTERNS (legacy string format)";
+} else {
+  // Single pattern: use "DEFAULT" as the service key
+  addLegacyPattern("DEFAULT", URL_PATTERN_ENV);
+  CONFIG_SOURCE_DESCRIPTION = "URL_PATTERN (single pattern)";
 }
 
 // Parse ALLOWED rules with wildcard regex
@@ -153,7 +337,10 @@ const ALLOWED = (process.env.ALLOWED || "")
     const obj = {};
     for (const part of parts) {
       if (part) {
-        const [key, value] = part.split("=");
+        const eq = part.indexOf("=");
+        if (eq <= 0) continue;
+        const key = part.slice(0, eq);
+        const value = part.slice(eq + 1);
         if (value) {
           const regexValue = value.replace(/\*/g, ".*");
           obj[key] = new RegExp(`^${regexValue}$`);
@@ -370,9 +557,10 @@ function buildUrl(pattern, params) {
   return pattern.replace(/\{(\w+)\}/g, (_, key) => {
     const value = params[key] || "";
     
-    // If using positional params and this looks like a path (contains /),
-    // don't encode the slashes
-    if (USE_POSITIONAL_PARAMS && value.includes('/')) {
+    // Captured paths (highest positional placeholder, or a named "<key>-last") contain "/":
+    // encode each segment but keep the slashes. Other values can't contain "/", because
+    // the request path has already been split on it.
+    if (value.includes('/')) {
       // Split by /, encode each segment, then rejoin with /
       return value.split('/').map(segment => encodeURIComponent(segment)).join('/');
     } else {
@@ -484,9 +672,26 @@ async function processRequest(req, res, service, segments) {
   const targetUrl = buildUrl(URL_PATTERNS[service], params);
   logDebug(`🎯 Target URL: ${targetUrl}`);
 
+  // Build upstream headers: configured service headers, overridden by any allowed client headers
+  const upstreamHeaders = { ...(SERVICE_HEADERS[service] || {}) };
+  let clientHeadersForwarded = false;
+  for (const headerName of SERVICE_FORWARD_HEADERS[service] || []) {
+    const value = req.headers[headerName];
+    if (value === undefined || value === "") continue;
+    for (const existing of Object.keys(upstreamHeaders)) {
+      if (existing.toLowerCase() === headerName) delete upstreamHeaders[existing];
+    }
+    upstreamHeaders[headerName] = Array.isArray(value) ? value.join(", ") : value;
+    clientHeadersForwarded = true;
+  }
+
   const cacheTimeout = CACHE_TIMEOUTS[service];
   const chunkedSize = CHUNKED_SIZES[service];
-  const useCache = cacheTimeout > 0;
+  // Responses fetched with client-supplied headers (e.g. a user's own token) may be specific to
+  // that client, so they are never read from or written to the shared cache.
+  const cacheBypassed = clientHeadersForwarded && cacheTimeout > 0;
+  const useCache = cacheTimeout > 0 && !cacheBypassed;
+  if (cacheBypassed) logDebug(`🔑 Client headers forwarded: bypassing cache for this request`);
   const useChunking = chunkedSize > 0;
   
   // Check cache first if caching is enabled
@@ -545,7 +750,7 @@ async function processRequest(req, res, service, segments) {
 
   try {
     logDebug(`🌐 Fetching from upstream...`);
-    const response = await fetch(targetUrl);
+    const response = await fetch(targetUrl, { headers: upstreamHeaders });
     logDebug(`📡 Upstream response status: ${response.status}`);
     
     if (!response.ok) {
@@ -578,7 +783,7 @@ async function processRequest(req, res, service, segments) {
       params,
       targetUrl,
       bytes: buffer.length,
-      cache: useCache ? "MISS" : "DISABLED",
+      cache: cacheBypassed ? "BYPASS" : useCache ? "MISS" : "DISABLED",
     };
     
     res.setHeader("Access-Control-Allow-Origin", "*");
@@ -591,9 +796,12 @@ async function processRequest(req, res, service, segments) {
       res.setHeader("X-Cache-Expires-In", cacheTimeout.toString());
       res.setHeader("X-Cache-Expires-At", new Date(Date.now() + (cacheTimeout * 1000)).toISOString());
       res.setHeader("Cache-Control", `public, max-age=${cacheTimeout}`);
+    } else if (cacheBypassed) {
+      res.setHeader("X-Cache", "BYPASS");
+      res.setHeader("Cache-Control", "private, no-store");
     } else {
       res.setHeader("X-Cache", "DISABLED");
-      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Cache-Control", clientHeadersForwarded ? "private, no-store" : "no-cache");
     }
     
     const responseFilename = params.filename || deriveFilenameFromUrl(targetUrl);
@@ -619,7 +827,7 @@ async function processRequest(req, res, service, segments) {
 }
 
 // Route for single URL_PATTERN (no service name required)
-if (URL_PATTERN_ENV) {
+if (!MULTI_SERVICE) {
   app.get("/*", async (req, res) => {
     const path = req.params[0];
     
@@ -634,8 +842,22 @@ if (URL_PATTERN_ENV) {
   });
 }
 
-// Catch all /service/<SERVICE>/key/value/... routes (only for URL_PATTERNS)
-if (URL_PATTERNS_ENV) {
+// CORS preflight for services that accept client headers (browsers send OPTIONS before
+// any cross-origin request carrying e.g. an Authorization header)
+if (MULTI_SERVICE && Object.keys(SERVICE_FORWARD_HEADERS).length > 0) {
+  app.options("/service/:service/*", (req, res) => {
+    const forwardHeaders = SERVICE_FORWARD_HEADERS[req.params.service];
+    if (!forwardHeaders) return res.sendStatus(404);
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", forwardHeaders.join(", "));
+    res.setHeader("Access-Control-Max-Age", "86400");
+    res.sendStatus(204);
+  });
+}
+
+// Catch all /service/<SERVICE>/key/value/... routes (multi-service mode: CONFIG_FILE or URL_PATTERNS)
+if (MULTI_SERVICE) {
   app.get("/service/:service/*", async (req, res) => {
     const service = req.params.service;
     
@@ -759,6 +981,7 @@ app.listen(3000, () => {
   if (!ACCESS_LOG_FILE_JSON && !ACCESS_LOG_FILE_TEXT) {
     logInfo("📝 Access log: disabled (set ACCESS_LOG_FILE_JSON or ACCESS_LOG_FILE_TEXT to enable)");
   }
+  logInfo(`🗂️  Service configuration: ${CONFIG_SOURCE_DESCRIPTION}`);
   logInfo(`🔢 Parameter mode: ${USE_POSITIONAL_PARAMS ? 'Positional ({1}, {2}, {3}, ...)' : 'Named (key/value pairs)'}`);
   logInfo(`💾 Cache directory: ${CACHE_DIR}`);
   
@@ -797,10 +1020,19 @@ app.listen(3000, () => {
     logInfo(`     Parameters: ${placeholders.length > 0 ? placeholders.join(', ') : 'none'}`);
     logInfo(`     Cache timeout: ${cacheTimeout > 0 ? `${cacheTimeout} seconds` : 'disabled'}`);
     logInfo(`     Chunked size: ${chunkedSize > 0 ? `${chunkedSize} bytes` : 'disabled'}`);
+    if (SERVICE_FORWARD_HEADERS[service]) {
+      logInfo(`     Forwarded client headers: ${SERVICE_FORWARD_HEADERS[service].join(", ")}${cacheTimeout > 0 ? " (requests sending these bypass the cache)" : ""}`);
+    }
+    if (SERVICE_HEADER_TEMPLATES[service]) {
+      logInfo(`     Upstream headers:`);
+      for (const [headerName, template] of Object.entries(SERVICE_HEADER_TEMPLATES[service])) {
+        logInfo(`       ${headerName}: ${describeHeaderValue(template)}`);
+      }
+    }
     
     if (USE_POSITIONAL_PARAMS && placeholders.some(p => /^\d+$/.test(p))) {
       const examplePath = placeholders.filter(p => /^\d+$/.test(p)).map(p => `<value${p}>`).join('/');
-      const exampleUrl = URL_PATTERNS_ENV ? `/service/${service}/${examplePath}` : `/${examplePath}`;
+      const exampleUrl = MULTI_SERVICE ? `/service/${service}/${examplePath}` : `/${examplePath}`;
       logInfo(`     Example URL: ${exampleUrl}`);
     }
   }
