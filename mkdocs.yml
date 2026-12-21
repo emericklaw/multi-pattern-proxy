@@ -1,0 +1,64 @@
+site_name: Multi-Pattern Proxy
+site_description: A multi-pattern, wildcard-enabled CORS proxy with placeholder-based URL patterns, caching and client-supplied auth tokens.
+site_url: https://emericklaw.github.io/multi-pattern-proxy/
+repo_url: https://github.com/emericklaw/multi-pattern-proxy
+repo_name: emericklaw/multi-pattern-proxy
+edit_uri: edit/master/docs/
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+  features:
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.superfences
+  # Render GitHub-style "> [!WARNING]" callouts as admonitions, so they look right on both GitHub and the site
+  - github-callouts
+  # Pull RELEASE_NOTES.md (repo root) into the changelog page
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+
+validation:
+  links:
+    not_found: warn
+    anchors: warn
+    unrecognized_links: warn
+
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - Configuration: configuration.md
+  - Authentication: authentication.md
+  - URL Format: url-format.md
+  - Caching: caching.md
+  - Access Logging: access-logging.md
+  - Allow-List: allow-list.md
+  - Environment Variables: environment.md
+  - Docker: docker.md
+  - Examples: examples.md
+  - Troubleshooting: troubleshooting.md
+  - Changelog: changelog.md

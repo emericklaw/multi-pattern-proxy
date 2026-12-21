@@ -1,0 +1,55 @@
+# Troubleshooting
+
+## Startup log
+
+On startup the proxy logs its version, the active configuration source (`🗂️  Service configuration: ...`), each service with its parameters, cache and header settings, the allow-list, and the cache management endpoints. Check this first if a service isn't behaving as expected.
+
+For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Credentials in request headers are shown as `***` even at `TRACE`.
+
+## Common problems
+
+| Symptom | Likely cause |
+|---|---|
+| Server exits at startup listing configuration errors | Invalid JSON or service entries. The log lists every problem. See [Configuration](configuration.md). |
+| `Only one of CONFIG_FILE, URL_PATTERNS or URL_PATTERN may be set` | More than one configuration variable is set. Remove all but one. |
+| `references unset environment variable(s)` | A `${VAR_NAME}` in `headers` has no value in the container's environment. |
+| `400 Invalid service` | The `/service/<name>` doesn't match any configured service name (names are case-sensitive). |
+| `400 Missing required parameter` | The path doesn't supply every placeholder in the pattern. See [URL Format](url-format.md). |
+| `400 Missing value for key` / `400 Invalid number of URL segments` | In named mode, the path must be `key/value` pairs. One key has no value. |
+| `400 Path required` | In `URL_PATTERN` mode, the request was for `/` with no parameters. |
+| `403 Request not allowed` | The request didn't match any `ALLOWED` rule. See [Allow-List](allow-list.md). |
+| `401` from a service with `forward_headers` | The client's token was rejected by the upstream. |
+| `403` / `429` from a GitHub service | GitHub rate limit reached. Anonymous requests share the proxy server's limit, so clients should send their own token. See [Authentication](authentication.md). |
+| `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
+| Changes to `services.json` have no effect | The config is read at startup. Restart the container. |
+
+## Notes
+
+* **Configuration Errors:**
+  * Setting more than one of `CONFIG_FILE`, `URL_PATTERNS` and `URL_PATTERN`, or none of them, stops the server at startup
+  * Invalid JSON, an unreadable `CONFIG_FILE` or invalid service entries stop the server at startup, with every problem listed
+
+* **Error Handling:**
+  * Missing required placeholders in the URL pattern will return a `400` error
+  * Invalid number of URL segments (when not using path capture) will return a `400` error
+  * Requests that do not match allow-list rules will return `403`
+  * Upstream errors are passed back with the upstream status code (e.g. `401` for a bad client token, `403`/`429` when rate-limited) and `{"error": "Upstream fetch failed"}`
+  
+* **Path Capture:**
+  * In **named mode**: Use `<key>-last` to capture all remaining path segments
+  * In **positional mode**: The highest-numbered placeholder automatically captures remaining segments
+  * Captured paths are properly URL-encoded while preserving directory structure
+
+* **Security:**
+  * Supports wildcard (`*`) and regex patterns in allow-list for flexible access control
+  * All parameters are validated against the URL pattern before processing
+  * Only client headers listed in a service's `forward_headers` are sent upstream, and requests carrying them bypass the shared cache
+  * `Authorization`, `Cookie` and forwarded header values are redacted (`***`) in `TRACE` logs
+  * Serve the proxy over HTTPS if clients send tokens through it
+
+* **Logging:**
+  * Set `LOG_LEVEL=TRACE` to see detailed request processing information
+  * Request and response details are logged at appropriate levels
+  * Set `ACCESS_LOG_FILE_JSON` for a per-request JSON access log (useful for download analytics)
+  * Set `ACCESS_LOG_FILE_TEXT` for a per-request plain-text access log (useful for quick inspection)
+  * Both access log formats can be enabled simultaneously
