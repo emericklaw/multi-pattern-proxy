@@ -1,0 +1,4 @@
+node_modules/
+# MkDocs build output
+site/
+docker-compose.yml

@@ -1,0 +1,25 @@
+services:
+  multi-pattern-proxy:
+    build: .
+    container_name: multi-pattern-proxy
+    ports:
+      - "3000:3000"
+    environment:
+      LOG_LEVEL: INFO
+      USE_POSITIONAL_PARAMS: "true"
+      # Option 1 (recommended): load services from a JSON file (see services.example.json)
+      CONFIG_FILE: /config/services.json
+      # Option 2: define the JSON service list inline instead of CONFIG_FILE
+      # URL_PATTERNS: |
+      #   [
+      #     { "name": "github", "url": "https://github.com/{1}/{2}/releases/download/{3}/{4}", "cache": 300 },
+      #     { "name": "gitlab", "url": "https://gitlab.com/{1}/{2}/-/releases/{3}/downloads/{4}" }
+      #   ]
+      # Optional allow-list. Rules apply to EVERY service, so with the example services.json
+      # these would also block most gs/gh requests. See docs/allow-list.md.
+      # ALLOWED: >
+      #   1=twbs;2=bootstrap,
+      #   1=facebook;2=react*
+    volumes:
+      - ./services.json:/config/services.json:ro
+      - ./cache:/cache
