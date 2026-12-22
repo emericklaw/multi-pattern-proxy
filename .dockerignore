@@ -7,4 +7,4 @@ node_modules
 *.md
 # Local compose file may contain secrets (e.g. CACHE_API_KEY)
 docker-compose.yml
-docker-compose.yml.example
+docker-compose.example.yml
