@@ -179,6 +179,7 @@ function isValidServiceName(name) {
 /** Legacy format: SERVICE=URL|cache:N,SERVICE2=URL2 */
 export function parseLegacyPatterns(value) {
   const result = Object.create(null);
+  const errors = [];
   for (const entry of value.split(",")) {
     // Split on the first "=" only — URLs may contain "=" in their query string
     const eq = entry.indexOf("=");
@@ -186,9 +187,29 @@ export function parseLegacyPatterns(value) {
     const key = entry.slice(0, eq).trim();
     const url = entry.slice(eq + 1).trim();
     if (!key || !url) continue;
+    if (!isValidServiceName(key)) {
+      errors.push(`   - service "${key}": "name" may only contain letters, numbers, "_", "." and "-"`);
+      continue;
+    }
     result[key] = legacyService(url);
   }
+  if (errors.length > 0) throw new ConfigError(["❌ Invalid service configuration in URL_PATTERNS:", ...errors]);
   return result;
+}
+
+// setInterval only accepts delays up to 2^31-1 ms; larger (or invalid) values silently become 1 ms
+const MAX_INTERVAL_SECONDS = Math.floor((2 ** 31 - 1) / 1000);
+
+function parseCleanupInterval(value) {
+  if (value === undefined || value === "") return 1800;
+  const trimmed = String(value).trim();
+  const seconds = /^\d+$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!(seconds >= 1 && seconds <= MAX_INTERVAL_SECONDS)) {
+    throw new ConfigError([
+      `❌ CACHE_CLEANUP_INTERVAL must be a whole number of seconds between 1 and ${MAX_INTERVAL_SECONDS} (got "${value}")`,
+    ]);
+  }
+  return seconds;
 }
 
 /** Parse ALLOWED rules ("key=value;key=value,...") into objects of key -> anchored RegExp, with * wildcards. */
@@ -260,7 +281,7 @@ export function loadConfig(env, { logger, readFile = (p) => fs.readFileSync(p, "
     positional: env.USE_POSITIONAL_PARAMS === "true",
     allowed: parseAllowed(env.ALLOWED || ""),
     cacheApiKey: env.CACHE_API_KEY,
-    cacheCleanupInterval: parseInt(env.CACHE_CLEANUP_INTERVAL || "1800", 10),
+    cacheCleanupInterval: parseCleanupInterval(env.CACHE_CLEANUP_INTERVAL),
     accessLogJson: env.ACCESS_LOG_FILE_JSON || null,
     accessLogText: env.ACCESS_LOG_FILE_TEXT || null,
     version: env.APP_VERSION || "DEV",

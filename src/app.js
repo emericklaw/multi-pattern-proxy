@@ -15,6 +15,7 @@ export const DEFAULT_CACHE_DIR = "/cache";
  */
 export function createApp(config, { logger = createLogger("INFO"), cacheDir = DEFAULT_CACHE_DIR, fetchImpl } = {}) {
   const app = express();
+  app.disable("x-powered-by");
 
   const timeouts = Object.fromEntries(Object.entries(config.services).map(([name, svc]) => [name, svc.cache]));
   const cache = createCache({ dir: cacheDir, timeouts, logger });
@@ -27,6 +28,8 @@ export function createApp(config, { logger = createLogger("INFO"), cacheDir = DE
   app.use((req, res, next) => {
     // Set CORS on every response, including errors, so browser clients can read error statuses
     res.setHeader("Access-Control-Allow-Origin", "*");
+    // Proxied content is served from this origin: stop browsers guessing a different (e.g. HTML) type
+    res.setHeader("X-Content-Type-Options", "nosniff");
     logger.info(`${req.method} ${req.url}`);
     if (logger.isEnabled("TRACE")) logger.trace(`Request headers:`, redactHeaders(req.headers, sensitiveHeaders));
     logger.debug(`Request path: ${req.path}`);

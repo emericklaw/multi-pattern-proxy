@@ -236,3 +236,25 @@ describe("header helpers", () => {
     expect(describeHeaderValue("literal-secret")).toBe("*** (literal value)");
   });
 });
+
+describe("loadConfig: validation of other settings", () => {
+  it.each(["abc", "0", "-5", "1.5", "10s", "2147484"])("rejects CACHE_CLEANUP_INTERVAL=%j", (value) => {
+    expect(configError(() => loadConfig({ URL_PATTERN: "http://x", CACHE_CLEANUP_INTERVAL: value })).lines).toEqual([
+      `❌ CACHE_CLEANUP_INTERVAL must be a whole number of seconds between 1 and 2147483 (got "${value}")`,
+    ]);
+  });
+
+  it("accepts a valid CACHE_CLEANUP_INTERVAL", () => {
+    expect(loadConfig({ URL_PATTERN: "http://x", CACHE_CLEANUP_INTERVAL: " 3600 " }).cacheCleanupInterval).toBe(3600);
+    expect(loadConfig({ URL_PATTERN: "http://x", CACHE_CLEANUP_INTERVAL: "2147483" }).cacheCleanupInterval).toBe(2147483);
+  });
+
+  it("validates legacy URL_PATTERNS service names like JSON ones", () => {
+    expect(configError(() => loadConfig({ URL_PATTERNS: "ok=http://a,../../etc=http://b,my svc=http://c,..=http://d" })).lines).toEqual([
+      "❌ Invalid service configuration in URL_PATTERNS:",
+      '   - service "../../etc": "name" may only contain letters, numbers, "_", "." and "-"',
+      '   - service "my svc": "name" may only contain letters, numbers, "_", "." and "-"',
+      '   - service "..": "name" may only contain letters, numbers, "_", "." and "-"',
+    ]);
+  });
+});

@@ -128,8 +128,9 @@ Each cached response includes comprehensive metadata stored in `.meta` files:
 * **`X-Cache-Expires-At`**: ISO timestamp of cache expiration
 * **`Cache-Control`**: Standard HTTP caching directives
 * **`Content-Type`**: The upstream content type, or `application/octet-stream` if it sent none
-* **`Content-Disposition`**: `attachment; filename="..."`, using the `{filename}` parameter if the pattern has one, otherwise the last path segment of the target URL (for example `repositories` for `https://api.github.com/search/repositories?q=...`)
+* **`Content-Disposition`**: `attachment; filename="..."`, using the `{filename}` parameter if the pattern has one, otherwise the last path segment of the target URL (for example `repositories` for `https://api.github.com/search/repositories?q=...`). Names with non-ASCII characters, quotes or backslashes get an ASCII fallback with those characters replaced by `_`, plus the exact name in `filename*=UTF-8''...` (RFC 6266), which browsers use.
 * **`Access-Control-Allow-Origin: *`**: Sent on every response, including errors
+* **`X-Content-Type-Options: nosniff`**: Sent on every response, so browsers don't treat proxied content as a different type (for example HTML) from the one declared
 
 Other upstream response headers (for example GitHub's `X-RateLimit-*` or `ETag`) are **not** passed to the client. They are stored in the cache metadata (`originalHeaders`) only.
 

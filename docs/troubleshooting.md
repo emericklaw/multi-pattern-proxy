@@ -23,6 +23,8 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 | `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
 | `500 Internal server error` | An unexpected error inside the proxy, for example a cache directory (`/cache`) that can't be written. The log has a `💥 Unhandled error` line with the details. |
 | `400 Bad request` | The request path couldn't be decoded, for example malformed percent-encoding such as `%E0%A4%A`. |
+| `400 Invalid path segment` | A parameter used in the URL path contains a `.` or `..` segment (also when encoded as `%2e%2e`). These are rejected because they would let a request reach upstream paths outside the pattern. Dots within names, such as `v1.2.3` or `file.tar.gz`, are fine. |
+| `CACHE_CLEANUP_INTERVAL must be a whole number of seconds ...` | The value isn't a whole number from 1 to 2147483. |
 | Changes to `services.json` have no effect | The config is read at startup. Restart the container. |
 
 ## Notes

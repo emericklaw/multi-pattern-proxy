@@ -1,4 +1,11 @@
 // Express routes: proxied service requests and the cache management API.
+import crypto from "node:crypto";
+
+/** Constant-time string comparison (hashing first makes the lengths equal). */
+function safeEqual(a, b) {
+  const hash = (s) => crypto.createHash("sha256").update(s).digest();
+  return crypto.timingSafeEqual(hash(a), hash(b));
+}
 
 /**
  * The rest of the request path as one decoded string, from an optional `{*path}` wildcard.
@@ -63,7 +70,7 @@ export function registerCacheAdminRoutes(app, { config, cache, logger }) {
       res.status(401).json({ error: "Missing or invalid Authorization header" });
       return false;
     }
-    if (authHeader.slice(7) !== config.cacheApiKey) {
+    if (!safeEqual(authHeader.slice(7), config.cacheApiKey)) {
       logger.warn(`🚫 Invalid API key for ${action}`);
       res.status(401).json({ error: "Invalid API key" });
       return false;

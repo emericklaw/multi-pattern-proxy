@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildUrl,
   deriveFilenameFromUrl,
+  hasDotSegment,
   isAllowed,
   parseNamed,
   parsePositional,
@@ -104,3 +105,23 @@ describe("isAllowed", () => {
     expect(isAllowed(rules, { owner: "twbs" })).toBe(false);
   });
 });
+
+describe("hasDotSegment", () => {
+  it("finds '.' and '..' segments in path placeholders", () => {
+    expect(hasDotSegment("http://x/{1}/{2}", { 1: "a", 2: "b/../c" })).toBe(true);
+    expect(hasDotSegment("http://x/{1}", { 1: ".." })).toBe(true);
+    expect(hasDotSegment("http://x/{1}", { 1: "." })).toBe(true);
+    expect(hasDotSegment("http://x/{1}", { 1: "a/./b" })).toBe(true);
+  });
+
+  it("allows dots within names", () => {
+    expect(hasDotSegment("http://x/{1}/{2}", { 1: "v1.2.3", 2: "...a/b..c/file.tar.gz" })).toBe(false);
+  });
+
+  it("ignores placeholders in the query string or fragment", () => {
+    expect(hasDotSegment("http://x/s?q={1}", { 1: ".." })).toBe(false);
+    expect(hasDotSegment("http://x/s#{1}", { 1: ".." })).toBe(false);
+    expect(hasDotSegment("http://x/{1}?q={2}", { 1: "..", 2: "x" })).toBe(true);
+  });
+});
+

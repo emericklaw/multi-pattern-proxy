@@ -54,6 +54,19 @@ export function parseNamed(segments, logger) {
   return { params };
 }
 
+/**
+ * True if a value for a placeholder in the pattern's path contains a "." or ".." segment.
+ * URLs resolve these ("/a/b/../c" -> "/a/c"), so they could reach upstream paths outside the
+ * pattern and get around ALLOWED rules. Express has already decoded "%2e%2e" to "..".
+ * Placeholders in the query string aren't checked: dot segments have no effect there.
+ */
+export function hasDotSegment(pattern, params) {
+  const pathPart = pattern.split(/[?#]/)[0];
+  return placeholdersOf(pathPart).some((name) =>
+    (params[name] ?? "").split("/").some((segment) => segment === "." || segment === ".."),
+  );
+}
+
 /** First placeholder in the pattern with no (or an empty) value, or null. */
 export function validatePlaceholders(pattern, params) {
   for (const placeholder of placeholdersOf(pattern)) {

@@ -4,6 +4,7 @@
 //   /binary/...      -> 4 raw bytes, application/octet-stream
 //   /big/...         -> 100,000 bytes of text (for chunking)
 //   /notype/...      -> body with no Content-Type header
+//   /redirect?to=<url-encoded URL> -> 302 to that URL
 //   anything else    -> 200 JSON echo of { method, url, headers }
 import http from "node:http";
 
@@ -29,6 +30,11 @@ export async function startUpstream() {
     }
     if (req.url.startsWith("/notype")) {
       return res.end("raw body");
+    }
+    if (req.url.startsWith("/redirect?to=")) {
+      res.statusCode = 302;
+      res.setHeader("location", decodeURIComponent(req.url.slice("/redirect?to=".length)));
+      return res.end();
     }
 
     res.setHeader("content-type", "application/json");

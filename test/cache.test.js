@@ -45,6 +45,23 @@ describe("createCache", () => {
     expect(typeof metadata.timestamp).toBe("number");
   });
 
+  it("replaces cache files atomically, so readers never see a partly written file", () => {
+    const { dir, cache } = makeCache();
+    const p = cache.paths("svc", "atomic");
+    cache.write(p, Buffer.from("old content"), "text/plain");
+
+    // A reader that opened the old file keeps seeing the complete old content
+    const fd = fs.openSync(p.content, "r");
+    cache.write(p, Buffer.from("new"), "text/plain");
+    const buf = Buffer.alloc(32);
+    const n = fs.readSync(fd, buf, 0, 32, 0);
+    fs.closeSync(fd);
+    expect(buf.subarray(0, n).toString()).toBe("old content");
+
+    expect(cache.read(p).content.toString()).toBe("new");
+    expect(fs.readdirSync(path.join(dir, "svc")).sort()).toEqual(["atomic.cache", "atomic.meta"]);
+  });
+
   it("treats entries as valid until the timeout passes", () => {
     const { cache } = makeCache();
     const p = cache.paths("svc", "k");

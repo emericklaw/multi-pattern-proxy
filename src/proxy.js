@@ -2,6 +2,7 @@
 import {
   buildUrl,
   deriveFilenameFromUrl,
+  hasDotSegment,
   isAllowed,
   parseNamed,
   parsePositional,
@@ -45,8 +46,20 @@ export function buildUpstreamHeaders(svc, requestHeaders) {
   return { headers, clientHeadersForwarded };
 }
 
+/**
+ * Content-Disposition value for a download (RFC 6266). Plain ASCII names are sent as-is. Anything
+ * else (non-ASCII, quotes, backslashes, control characters) gets an ASCII fallback with those
+ * characters replaced by "_", plus the exact name UTF-8 encoded in filename*.
+ */
+export function contentDisposition(filename) {
+  const fallback = filename.replace(/[^\x20-\x7e]|["\\]/gu, "_");
+  if (fallback === filename) return `attachment; filename="${filename}"`;
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
 function setContentDisposition(res, filename) {
-  if (filename) res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+  if (filename) res.setHeader("Content-Disposition", contentDisposition(filename));
 }
 
 /**
@@ -67,6 +80,11 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       const parsed = parseNamed(segments, logger);
       if (parsed.error) return res.status(400).json({ error: parsed.error });
       params = parsed.params;
+    }
+
+    if (hasDotSegment(svc.url, params)) {
+      logger.warn(`🚫 Rejected "." or ".." path segment:`, params);
+      return res.status(400).json({ error: "Invalid path segment" });
     }
 
     const missing = validatePlaceholders(svc.url, params);

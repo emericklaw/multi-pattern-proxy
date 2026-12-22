@@ -57,7 +57,7 @@ A complete example is in [`services.example.json`](https://github.com/emericklaw
 
     **Example:** `URL_PATTERNS='[{"name":"gs","url":"https://api.github.com/search/repositories?q={1}&page={2}","cache":60}]'`
 
-  * **Legacy string format:** a comma-separated list of `SERVICE=PATTERN` entries with options added to the URL. This format is still supported, but because it splits on `,` and `|`, a URL containing either character cannot be expressed in it. Use JSON for those.
+  * **Legacy string format:** a comma-separated list of `SERVICE=PATTERN` entries with options added to the URL. This format is still supported, but because it splits on `,` and `|`, a URL containing either character cannot be expressed in it. Use JSON for those. Service names follow the same rules as in JSON (letters, numbers, `_`, `.` and `-`), and invalid names stop startup with an error.
 
     **Format:** `SERVICE=PATTERN|cache:SECONDS|chunked_size:BYTES,SERVICE2=PATTERN2|cache:SECONDS|chunked_size:BYTES`
 

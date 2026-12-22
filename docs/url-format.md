@@ -77,6 +77,7 @@ The proxy automatically handles URL encoding to ensure proper parameter transmis
 * **Single values**: Standard URL encoding is applied (spaces become `%20`, etc.)
 * **Path values**: When a captured path contains `/` characters, each path segment is encoded individually while preserving the forward slashes
 * **Captured paths**: Both the `-last` suffix (named mode) and highest-numbered placeholder (positional mode) properly handle multi-segment paths
+* **Dot segments**: A `.` or `..` segment in a value used in the URL path (including `%2e%2e`) is rejected with `400 Invalid path segment`, because the upstream URL would resolve it and could reach paths outside the pattern. Values used in the query string (after `?`) aren't affected.
 
 **Examples:**
 * Single file: `my file.txt` → `my%20file.txt`  

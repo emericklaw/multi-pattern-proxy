@@ -44,11 +44,25 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
     }
   }
 
+  // Write to a temporary file, then rename over the target: a concurrent reader sees either the
+  // complete old file or the complete new one, never a partly written file.
+  function writeAtomic(file, data) {
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    try {
+      fs.writeFileSync(tmp, data);
+      fs.renameSync(tmp, file);
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  }
+
   function write(filePaths, content, contentType, originalHeaders = {}, proxiedUrl = "", requestUrl = "") {
     try {
       const metadata = { proxiedUrl, requestUrl, contentType, timestamp: Date.now(), originalHeaders };
-      fs.writeFileSync(filePaths.content, content);
-      fs.writeFileSync(filePaths.metadata, JSON.stringify(metadata, null, 2));
+      // Content first: the metadata file's timestamp is what marks the entry as fresh
+      writeAtomic(filePaths.content, content);
+      writeAtomic(filePaths.metadata, JSON.stringify(metadata, null, 2));
       logger.debug(`📁 Cached files: ${filePaths.content} and ${filePaths.metadata}`);
     } catch (err) {
       logger.error(`Error writing cache files: ${err.message}`);

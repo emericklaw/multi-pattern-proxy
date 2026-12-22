@@ -10,7 +10,7 @@
 | `USE_POSITIONAL_PARAMS` | `false` | Use `{1}`, `{2}` placeholders instead of named key/value pairs. See [URL Format](url-format.md). |
 | `ALLOWED` | | Allow-list rules. See [Allow-List](allow-list.md). |
 | `CACHE_API_KEY` | | Enables the cache management endpoints. See [Caching](caching.md#cache-management). |
-| `CACHE_CLEANUP_INTERVAL` | `1800` | Seconds between automatic cleanups of expired cache files. |
+| `CACHE_CLEANUP_INTERVAL` | `1800` | Seconds between automatic cleanups of expired cache files: a whole number from 1 to 2147483 (about 24 days). Other values stop startup with an error. |
 | `ACCESS_LOG_FILE_JSON` | | Path for a JSON-lines access log. See [Access Logging](access-logging.md). |
 | `ACCESS_LOG_FILE_TEXT` | | Path for a plain-text access log. See [Access Logging](access-logging.md). |
 | `LOG_LEVEL` | `INFO` | `TRACE`, `DEBUG`, `INFO`, `WARN` or `ERROR`. |
