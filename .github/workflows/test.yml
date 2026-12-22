@@ -3,7 +3,20 @@ name: Test
 on:
   push:
     branches: ["**"]  # release tags run the tests via docker-publish.yml
+    paths-ignore:
+      # Documentation and examples: nothing here is read by the code or the tests
+      - "**/*.md"
+      - "docs/**"
+      - "mkdocs.yml"
+      - ".github/workflows/docs.yml"
+      - "docker-compose.example.yml"
   pull_request:
+    paths-ignore:
+      # Same list as above
+      - "**/*.md"
+      - "docs/**"
+      - "mkdocs.yml"
+      - ".github/workflows/docs.yml"
   workflow_call:
 
 permissions:
