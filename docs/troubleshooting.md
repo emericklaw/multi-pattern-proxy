@@ -15,12 +15,14 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 | `references unset environment variable(s)` | A `${VAR_NAME}` in `headers` has no value in the container's environment. |
 | `400 Invalid service` | The `/service/<name>` doesn't match any configured service name (names are case-sensitive). |
 | `400 Missing required parameter` | The path doesn't supply every placeholder in the pattern. See [URL Format](url-format.md). |
-| `400 Missing value for key` / `400 Invalid number of URL segments` | In named mode, the path must be `key/value` pairs. One key has no value. |
+| `400 Missing value for key` | In named mode, the path must be `key/value` pairs. The named key has no value after it. |
 | `400 Path required` | In `URL_PATTERN` mode, the request was for `/` with no parameters. |
 | `403 Request not allowed` | The request didn't match any `ALLOWED` rule. See [Allow-List](allow-list.md). |
 | `401` from a service with `forward_headers` | The client's token was rejected by the upstream. |
 | `403` / `429` from a GitHub service | GitHub rate limit reached. Anonymous requests share the proxy server's limit, so clients should send their own token. See [Authentication](authentication.md). |
 | `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
+| `500 Internal server error` | An unexpected error inside the proxy, for example a cache directory (`/cache`) that can't be written. The log has a `💥 Unhandled error` line with the details. |
+| `400 Bad request` | The request path couldn't be decoded, for example malformed percent-encoding such as `%E0%A4%A`. |
 | Changes to `services.json` have no effect | The config is read at startup. Restart the container. |
 
 ## Notes
@@ -31,7 +33,7 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 
 * **Error Handling:**
   * Missing required placeholders in the URL pattern will return a `400` error
-  * Invalid number of URL segments (when not using path capture) will return a `400` error
+  * In named mode, a key without a value (an odd number of segments, when not using path capture) will return a `400` error
   * Requests that do not match allow-list rules will return `403`
   * Upstream errors are passed back with the upstream status code (e.g. `401` for a bad client token, `403`/`429` when rate-limited) and `{"error": "Upstream fetch failed"}`
   

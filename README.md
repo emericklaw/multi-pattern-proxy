@@ -82,11 +82,33 @@ Also see [`services.example.json`](services.example.json) and the [release notes
 
 ## Development
 
+Requires Node.js 24 or later.
+
 ```bash
 npm install
-npm run dev     # run with hot reload
-npm start       # run normally
+npm run dev          # run with hot reload
+npm start            # run normally
+npm test             # run the test suite
+npm run test:watch   # re-run tests on change
 ```
+
+### Project layout
+
+| Path | Contents |
+|---|---|
+| `server.js` | Entry point: loads the configuration, starts the server, logs startup details |
+| `src/config.js` | Reads and validates environment variables and the JSON service list |
+| `src/app.js` | Builds the Express app: CORS, request logging, routes |
+| `src/routes.js` | Service routes, CORS preflight and the cache management API |
+| `src/proxy.js` | Handles a proxied request: target URL, cache, upstream fetch, response headers |
+| `src/params.js` | Maps path segments to `{placeholders}` and builds target URLs |
+| `src/cache.js` | File cache, invalidation and scheduled cleanup |
+| `src/accessLog.js` | JSON and text access logs |
+| `src/logger.js` | Levelled console logging and header redaction |
+| `src/startup.js` | The startup log |
+| `test/` | Vitest tests: unit tests per module, plus HTTP tests against a mock upstream |
+
+The HTTP tests normally run the app in-process. `PROXY_TEST_MODE=spawn npm test` runs them against the real `node server.js` process instead (it needs port 3000 free and a writable `/cache`). Tests run on every push and pull request, and must pass before a release image is published.
 
 To preview the documentation site locally:
 

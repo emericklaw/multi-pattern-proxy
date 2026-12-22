@@ -1,0 +1,118 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createCache } from "../src/cache.js";
+import { tempDir } from "./helpers/proxy.js";
+
+const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+
+function makeCache(timeouts = { svc: 60 }) {
+  const dir = tempDir("mpp-cache-unit-");
+  return { dir, cache: createCache({ dir, timeouts, logger }) };
+}
+
+/** Make a cache entry look `seconds` old. */
+function age(filePaths, seconds) {
+  const t = new Date(Date.now() - seconds * 1000);
+  fs.utimesSync(filePaths.metadata, t, t);
+}
+
+afterEach(() => vi.useRealTimers());
+
+describe("createCache", () => {
+  it("keys entries by the MD5 of the target URL", () => {
+    const { cache } = makeCache();
+    expect(cache.keyFor("https://x/a")).toMatch(/^[0-9a-f]{32}$/);
+    expect(cache.keyFor("https://x/a")).toBe(cache.keyFor("https://x/a"));
+    expect(cache.keyFor("https://x/a")).not.toBe(cache.keyFor("https://x/b"));
+  });
+
+  it("stores files under <dir>/<service>/", () => {
+    const { dir, cache } = makeCache();
+    const p = cache.paths("svc", "abc");
+    expect(p).toEqual({ content: path.join(dir, "svc", "abc.cache"), metadata: path.join(dir, "svc", "abc.meta") });
+    expect(fs.existsSync(path.join(dir, "svc"))).toBe(true);
+  });
+
+  it("writes and reads back content and metadata", () => {
+    const { cache } = makeCache();
+    const p = cache.paths("svc", cache.keyFor("https://x/a"));
+    cache.write(p, Buffer.from("hello"), "text/plain", { etag: "1" }, "https://x/a", "/service/svc/a");
+
+    const { content, metadata } = cache.read(p);
+    expect(content.toString()).toBe("hello");
+    expect(metadata).toMatchObject({ proxiedUrl: "https://x/a", requestUrl: "/service/svc/a", contentType: "text/plain", originalHeaders: { etag: "1" } });
+    expect(typeof metadata.timestamp).toBe("number");
+  });
+
+  it("treats entries as valid until the timeout passes", () => {
+    const { cache } = makeCache();
+    const p = cache.paths("svc", "k");
+    expect(cache.isValid(p, 60)).toBe(false);
+    cache.write(p, Buffer.from("x"), "text/plain");
+    expect(cache.isValid(p, 60)).toBe(true);
+    age(p, 61);
+    expect(cache.isValid(p, 60)).toBe(false);
+  });
+
+  it("returns null and logs when cache files can't be read", () => {
+    const { cache } = makeCache();
+    const p = cache.paths("svc", "broken");
+    fs.writeFileSync(p.metadata, "not json");
+    fs.writeFileSync(p.content, "x");
+    expect(cache.read(p)).toBeNull();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/^Error reading cache files: /));
+  });
+
+  it("invalidates every entry for a service", () => {
+    const { cache } = makeCache();
+    for (const k of ["a", "b"]) cache.write(cache.paths("svc", k), Buffer.from(k), "text/plain");
+    expect(cache.invalidate("svc")).toEqual({ found: true, deleted: 2 });
+    expect(cache.invalidate("svc")).toEqual({ found: true, deleted: 0 });
+    expect(cache.invalidate("other")).toEqual({ found: false, deleted: 0 });
+  });
+
+  it("cleans only expired entries, and only for services with a timeout", () => {
+    const { dir, cache } = makeCache({ svc: 60, nocache: 0 });
+    const fresh = cache.paths("svc", "fresh");
+    const stale = cache.paths("svc", "stale");
+    const other = cache.paths("nocache", "old");
+    for (const p of [fresh, stale, other]) cache.write(p, Buffer.from("x"), "text/plain");
+    age(stale, 120);
+    age(other, 120);
+    fs.mkdirSync(path.join(dir, "unknown-service"));
+
+    expect(cache.cleanExpired()).toBe(1);
+    expect(fs.existsSync(fresh.content)).toBe(true);
+    expect(fs.existsSync(stale.content) || fs.existsSync(stale.metadata)).toBe(false);
+    expect(fs.existsSync(other.content)).toBe(true);
+  });
+
+  it("returns 0 when the cache directory doesn't exist", () => {
+    expect(createCache({ dir: "/nonexistent/mpp-cache", timeouts: { svc: 60 }, logger }).cleanExpired()).toBe(0);
+  });
+
+  it("schedules the first cleanup after 5 minutes, then every interval", () => {
+    vi.useFakeTimers();
+    const { cache } = makeCache();
+    const p = cache.paths("svc", "stale");
+    cache.write(p, Buffer.from("x"), "text/plain");
+    age(p, 120);
+
+    const stop = cache.startScheduler(600);
+    expect(logger.info).toHaveBeenCalledWith("⏰ Cache cleanup scheduler started (runs every 10 minutes)");
+
+    vi.advanceTimersByTime(5 * 60 * 1000 - 1);
+    expect(fs.existsSync(p.content)).toBe(true);
+    vi.advanceTimersByTime(1);
+    expect(fs.existsSync(p.content)).toBe(false);
+
+    cache.write(p, Buffer.from("x"), "text/plain");
+    age(p, 120);
+    vi.advanceTimersByTime(600 * 1000);
+    expect(fs.existsSync(p.content)).toBe(false);
+
+    stop();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
