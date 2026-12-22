@@ -1,5 +1,84 @@
 # Release Notes
 
+## v1.7 - JSON Service Configuration (2026-12-22)
+
+### 🚀 New Features
+
+- **`CONFIG_FILE` Support**: Services can now be defined in a JSON file mounted into the container (`CONFIG_FILE=/config/services.json`). The file contains a list of services, each with `name`, `url` and optional `cache`, `chunked_size`, `headers`, `forward_headers` and `description` fields. See [`services.example.json`](https://github.com/emericklaw/multi-pattern-proxy/blob/master/services.example.json).
+- **JSON `URL_PATTERNS`**: If `URL_PATTERNS` starts with `[`, it is parsed as a JSON service list in the same format as `CONFIG_FILE`, so services can be defined inline in Docker Compose (using a YAML `|` block) without the delimiter limits of the string format.
+- **Configuration Validation**: JSON service lists are checked at startup. Missing `name` or `url`, duplicate names, unsafe names (only letters, numbers, `_`, `.` and `-` are allowed; `.` and `..` are rejected), non-integer `cache` or `chunked_size` values and invalid JSON all stop the server with a list of every problem found. Unknown fields produce a warning.
+- **Client-Supplied Tokens (`forward_headers`)**: JSON services accept an optional `forward_headers` list of client request headers to pass through to the upstream, for example `["Authorization"]`, so users of the proxy can authenticate with their own GitHub token and get their own rate limit. The proxy adds no credentials of its own, and requests without a token are made anonymously. Requests carrying forwarded headers **bypass the cache** in both directions (`X-Cache: BYPASS`, `Cache-Control: private, no-store`, `cache=BYPASS` in the access log), so one user's authenticated response is never served to another. Services with `forward_headers` answer CORS `OPTIONS` preflight requests so browser clients can send `Authorization`.
+- **Fixed Upstream Headers (`headers`)**: JSON services accept an optional `headers` object that is sent with every upstream request, for example `Accept` or `X-GitHub-Api-Version`. Values can reference environment variables with `${VAR_NAME}`, which are filled in at startup, and an unset or empty variable stops startup with an error. A client value for a header that is also in `forward_headers` replaces the configured value. Header values are never logged: the startup log shows `${VAR}` templates as written and other values as `***`. Headers are sent only to the service they are defined on.
+- **Config Source Logging**: The startup log shows which configuration source is active (`🗂️  Service configuration: ...`).
+- **Streaming Responses**: Responses are now passed to the client as they arrive from the upstream or the cache, instead of being downloaded completely into memory first. Large downloads start immediately, and memory use no longer grows with file size or with the number of simultaneous downloads. Upstream responses that state their size keep their `Content-Length`. Responses that don't (typically compressed API responses) are still sent with a `Content-Length` up to 1 MiB, and with chunked encoding above that. Cache files are written while streaming and only become the cached copy once complete. When the client disconnects, the upstream download stops.
+- **Upstream Idle Timeout (`UPSTREAM_TIMEOUT`)**: If the upstream sends nothing for `UPSTREAM_TIMEOUT` seconds (default `30`, `0` to disable), the request is abandoned: `504 {"error": "Upstream timed out"}` if nothing has been sent yet, otherwise the connection is closed so the client sees an incomplete download. The timer restarts whenever data arrives, so long downloads that keep flowing are never cut off. Previously only Node's built-in 300-second limits applied.
+- **Trusted Proxies (`TRUST_PROXY`)**: Choose whose `X-Forwarded-For` header is believed for the client IP in the access log: IP addresses, CIDR ranges, a number of hops, or the presets `loopback`, `uniquelocal`, `linklocal` and `cloudflare` (Cloudflare's published edge ranges). See [Environment Variables](https://emericklaw.github.io/multi-pattern-proxy/environment/#trust_proxy).
+- **HEAD Requests**: `HEAD` requests are forwarded to the upstream as `HEAD`, so checking a file's size no longer downloads the whole file through the proxy. Fresh cached copies answer `HEAD` without contacting the upstream.
+- **Resumable Downloads**: Interrupted downloads can be resumed (`curl -C -`, browsers, download managers). `Range` requests get `206 Partial Content`: cached copies serve the range from the cached file without contacting the upstream, and otherwise the range is forwarded to the upstream and its partial response passed back (never cached). `If-Range` is supported, so a client resuming a file that has since changed gets the whole new file. Ranges past the end get `416`. Cached copies advertise `Accept-Ranges: bytes`. Previously the whole file was sent again from the start.
+- **Conditional Requests**: The upstream's `ETag` and `Last-Modified` headers are passed to clients (also from cached copies), and matching `If-None-Match` / `If-Modified-Since` requests get `304 Not Modified`.
+- **Incomplete Responses in the Access Log**: Responses cut off by a client disconnect or upstream timeout are now logged, with `"incomplete": true` (JSON) or a trailing ` incomplete` (text).
+
+### 📚 Documentation
+
+- **Documentation Site**: The full documentation now lives in `docs/` and is published to <https://emericklaw.github.io/multi-pattern-proxy/> (MkDocs Material, with search) by a new `docs.yml` GitHub Actions workflow on every push to `master` that changes the docs.
+- **Slimmer README**: The README is now a short overview with a quick start and links to the documentation pages.
+- **`.dockerignore`**: Docs, Git metadata, Markdown files and local `docker-compose.yml` files (which may contain secrets such as `CACHE_API_KEY`) are no longer copied into the Docker image by `COPY . .`.
+
+### 🔒 Security
+
+- **Path Traversal / Allow-List Bypass**: Parameter values containing `.` or `..` path segments, plain or encoded (`%2e%2e`), were passed to the upstream URL, where they are resolved. A request could therefore reach upstream paths outside the service's pattern, and get around `ALLOWED` rules: with `ALLOWED="1=twbs;2=bootstrap"`, a path like `/twbs/bootstrap/v1/x/../../../../../other/repo/releases/download/v1/file` downloaded from a different repository. Such requests are now rejected with `400 {"error": "Invalid path segment"}`. Values used in a pattern's query string are not affected.
+- **`Content-Disposition` Header Injection**: A filename containing `"` could add parameters to the `Content-Disposition` header. Filenames are now encoded per RFC 6266 (see Bug Fixes).
+- **Hardening**: Every response now includes `X-Content-Type-Options: nosniff`, the `X-Powered-By: Express` header is no longer sent, and the cache API key is compared in constant time.
+- **Dependencies**: `npm audit fix` updated a dev-only dependency of `nodemon` (`minimatch`, two moderate advisories). Production dependencies had no known vulnerabilities.
+- **Spoofable Client IP in Access Logs**: The access log took the client IP from the first `X-Forwarded-For` entry of any request, so any client could choose the address that was logged. `X-Forwarded-For` is now only used for connections from proxies listed in `TRUST_PROXY`; by default the connecting address is logged.
+- **Memory Exhaustion**: Every response was held in memory in full before being sent, so a few simultaneous large downloads could exhaust the container's memory. Responses are now streamed (see New Features).
+- **Verified, no change needed**: `Authorization` headers (forwarded or configured) are not sent to a different origin when the upstream redirects; tests now check this.
+
+### 🐛 Bug Fixes
+
+- **Non-ASCII Download Filenames**: Files whose name contained characters outside Latin-1 (e.g. `日本語.zip`) failed with a `500` error. `Content-Disposition` now has an ASCII fallback plus the exact name in `filename*=UTF-8''...`.
+- **Invalid `CACHE_CLEANUP_INTERVAL`**: A value that wasn't a positive number (e.g. `abc` or `0`), or was over about 24 days, made the cache cleanup run every millisecond. Startup now stops with an error for values outside 1–2147483 seconds.
+- **Partly Written Cache Files**: Cache files were written in place, so a request arriving while a large file was being cached could be served a truncated copy. Files are now written to a temporary file and renamed into place.
+- **Legacy Service Names**: Names in the legacy `URL_PATTERNS` format weren't validated (JSON names were), so a name like `../x` would be used as a cache directory path. They now follow the same rules as JSON names, and invalid names stop startup with an error.
+
+- **Server Crash on Unexpected Errors**: An error thrown while handling a request outside the existing error handling, for example when the cache directory can't be written, was an unhandled promise rejection that stopped the whole server on current Node.js versions. With Express 5 these errors now reach a new error handler, which logs them (`💥 Unhandled error ...`) and returns `500 {"error": "Internal server error"}` without a stack trace. Undecodable request paths return `400 {"error": "Bad request"}` instead of an HTML error page.
+
+- **Service Names Matching JavaScript Built-ins**: Requests for a service named like a built-in object property (`/service/constructor/...`, `/service/toString/...`) were treated as a configured service and failed with a `500` error. They now return `400 Invalid service`. A JSON service named `constructor` is also no longer wrongly reported as a duplicate.
+
+- **Named `-last` Path Capture**: Paths captured with `<key>-last` in named mode had their slashes encoded (`docs%2Fapi%2Freadme.md`), so they didn't reach the upstream as a path. Each segment is now encoded separately and the slashes are kept, matching positional mode and the documentation.
+- **CORS Header on Error Responses**: `Access-Control-Allow-Origin: *` was only set on successful responses, so browser clients couldn't read error responses (`400`, `401`, `403`, `500`) and saw a CORS failure instead. It's now sent on every response.
+
+- **Credentials in TRACE Logs**: The `TRACE` request-header log printed every header in full, including the `Authorization` bearer token used for the cache management endpoints. `Authorization`, `Proxy-Authorization`, `Cookie`, `Set-Cookie`, `X-Api-Key` and any `forward_headers` are now shown as `***`.
+- **URL Patterns Containing `=`**: The legacy `URL_PATTERNS` parser split each entry on every `=`, so any pattern with a query string was truncated. For example, `gs=https://api.github.com/search/repositories?q={1}` became `...repositories?q`, and `?ref={3}` was silently dropped. Entries are now split on the first `=` only. The same fix is applied to `ALLOWED` rule values.
+- **Whitespace in Legacy `URL_PATTERNS`**: Service names and URLs are now trimmed, so the folded YAML (`>`) style shown in the Docker Compose examples no longer adds a leading space to service names.
+
+### 🧹 Maintenance
+
+- **Express 5**: Upgraded from Express 4 to Express 5.3.0. The wildcard routes use Express 5 syntax, and request paths are split into segments exactly as before, including encoded slashes (`%2F`) acting as separators. New routing tests cover encoded and empty segments, trailing slashes, unicode, malformed encoding, HEAD requests and case handling.
+- **Node.js 24**: The Docker image is now based on `node:24-slim` (the current LTS), replacing `node:20-slim`. Node.js 20 reached end-of-life in April 2026 and no longer receives security updates. CI also runs on Node.js 24.
+- **Dependabot**: Weekly update pull requests for npm packages, GitHub Actions and the Docker base image (`.github/dependabot.yml`), tested automatically by the test workflow.
+- **Removed unused `node-fetch` dependency**: The proxy uses Node's built-in `fetch` (Node 18+).
+- **Code split into modules**: `server.js` is now a small entry point. The implementation is in `src/` (configuration, app, routes, proxy, parameters, cache, access log, logger, startup log). Behaviour, responses and log output are unchanged.
+- **Test suite**: Added Vitest tests (`npm test`): unit tests for each module and HTTP tests against a mock upstream. The HTTP tests can also run against the real `node server.js` process (`PROXY_TEST_MODE=spawn`).
+- **CI**: A new `test.yml` workflow runs the tests on every push and pull request, and the Docker publish workflow now runs them first, so a release tag with failing tests doesn't publish an image.
+- **Lockfile**: `package-lock.json` is now committed, and the Docker image installs with `npm ci --omit=dev`. Node.js 24 or later is required (`engines` in `package.json`).
+
+### ⚠️ Compatibility
+
+- Requests with `.` or `..` path segments in a path parameter now get `400 Invalid path segment`.
+- **Access log IPs behind a proxy**: if the proxy runs behind a load balancer, reverse proxy or Cloudflare, the access log now shows that proxy's address until you set `TRUST_PROXY` (for example `TRUST_PROXY=uniquelocal` for a reverse proxy container, or `cloudflare`).
+- **Upstream timeout**: upstreams that send nothing for 30 seconds now fail with `504`. Set `UPSTREAM_TIMEOUT` higher, or `0`, for slow upstreams.
+- **Content-Length**: responses over 1 MiB whose upstream didn't state a size (for example a compressed response) are now sent with chunked encoding instead of a `Content-Length`. Set sizes and cached copies are unaffected.
+- **`forward_headers`** can't include `Range` or `If-Range`, which the proxy now handles itself.
+- **ETags**: Express-generated `ETag` values are replaced by the upstream's own `ETag` (when it sends one), so clients revalidate once after upgrading. Responses whose upstream sends no `ETag` or `Last-Modified` no longer get `304` responses.
+- Legacy `URL_PATTERNS` service names must contain only letters, numbers, `_`, `.` and `-`, and `CACHE_CLEANUP_INTERVAL` must be a whole number from 1 to 2147483. Other values now stop startup with an error instead of being accepted.
+- The legacy `URL_PATTERNS` string format and `URL_PATTERN` work as before. No changes are needed to existing deployments.
+- Only one of `CONFIG_FILE`, `URL_PATTERNS` or `URL_PATTERN` may be set at a time.
+- `headers` and `forward_headers` are available only in the JSON formats (`CONFIG_FILE` or JSON `URL_PATTERNS`).
+- `X-Cache` and the access log `cache` field have a new value, `BYPASS`. Update any log queries or dashboards that assume only `HIT`, `MISS` and `DISABLED`.
+
+---
+
 ## v1.6 - Startup Diagnostics & Version Reporting (2026-11-18)
 
 ### 🚀 New Features
