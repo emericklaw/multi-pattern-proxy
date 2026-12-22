@@ -122,6 +122,8 @@ Each cached response includes comprehensive metadata stored in `.meta` files:
 
 * **`Content-Length`**: Sent when the size is known: cached copies, upstream responses that state their size, and any response up to 1 MiB (see [Streaming](#streaming)). Not sent when `chunked_size` is set.
 * **`Transfer-Encoding: chunked`**: Used when `chunked_size` is set, and for responses over 1 MiB whose size the upstream didn't state
+* **`Accept-Ranges: bytes`**: Sent for cached copies, and passed through when the upstream supports ranges, so clients know they can [resume downloads](#resuming-downloads)
+* **`Content-Range`**: On `206 Partial Content` and `416` responses
 * **`ETag`** and **`Last-Modified`**: Passed through from the upstream (also for cached copies), so clients can revalidate with `If-None-Match` / `If-Modified-Since` and get a `304 Not Modified`
 * **`X-Cache`**: Cache status (HIT, MISS, DISABLED, or BYPASS)
 * **`X-Cache-Age`**: Age of cached content in seconds
@@ -147,6 +149,19 @@ Responses are streamed: the proxy passes data to the client as it arrives from t
 ## HEAD Requests
 
 A `HEAD` request returns the same headers as `GET` without the body. The proxy forwards it to the upstream as a `HEAD` request, so checking a file's size or existence doesn't download it. A fresh cached copy answers `HEAD` without contacting the upstream at all. `HEAD` responses aren't cached.
+
+## Resuming Downloads
+
+Clients can resume an interrupted download (`curl -C -`, browsers, download managers) by asking for the rest of the file with a `Range` header such as `Range: bytes=7334132-`. The proxy answers `206 Partial Content` with just those bytes.
+
+* **Cached copies** serve any single range straight from the cached file, without contacting the upstream.
+* **Otherwise**, the range is forwarded to the upstream (GitHub release downloads support this), and its `206` is passed back. Partial responses are never cached.
+* **`If-Range`**: a client can send the `ETag` (or `Last-Modified` date) of the version it has. If the file has changed since, it gets the whole new file (`200`) instead of a piece of the new version to stitch onto the old one. Weak ETags (`W/"..."`) never match, as the HTTP standard requires.
+* A range that starts past the end of the file gets `416 {"error": "Range not satisfiable"}` with `Content-Range: bytes */<size>`.
+* Requests for several ranges at once, malformed ranges, and ranges on `HEAD` requests are ignored, and the whole file is sent. This is allowed by the HTTP standard, and clients handle it.
+* With `chunked_size`, partial responses are sent in chunks of that size like any other.
+
+`Range` and `If-Range` can't be listed in a service's `forward_headers`: the proxy handles them itself.
 
 ## Conditional Requests
 

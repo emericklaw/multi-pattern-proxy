@@ -11,10 +11,17 @@
 //   /unsized/<bytes> -> <bytes> bytes of "u" in 64 KiB writes, no Content-Length
 //   /gate/<name>     -> 256 KiB of "a", then waits for release(name), then 256 KiB of "b" (with Content-Length)
 //   /etag/...        -> body "versioned" with ETag "v1" and a Last-Modified date
+//   /ranged/...      -> 1000 bytes (byte i = i % 256), ETag "r1", Accept-Ranges: bytes; honours a
+//                       single Range (206 / 416) and If-Range
+//   /gzrange/...     -> a gzip-encoded 206 (which can't be relayed)
 //   anything else    -> 200 JSON echo of { method, url, headers }
 //
 // `aborted` lists the URLs of requests whose connection closed before the response was complete.
 import http from "node:http";
+import zlib from "node:zlib";
+
+/** The body of /ranged: byte i is i % 256. */
+export const RANGED_BODY = Buffer.from(Array.from({ length: 1000 }, (_, i) => i % 256));
 
 export async function startUpstream() {
   const requests = [];
@@ -74,6 +81,35 @@ export async function startUpstream() {
       res.write(Buffer.alloc(half, "a"));
       gate(req.url.split("/")[2]).promise.then(() => res.end(Buffer.alloc(half, "b")));
       return;
+    }
+    if (req.url.startsWith("/ranged")) {
+      const size = RANGED_BODY.length;
+      res.setHeader("content-type", "application/octet-stream");
+      res.setHeader("accept-ranges", "bytes");
+      res.setHeader("etag", '"r1"');
+      const match = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || "");
+      const ifRange = req.headers["if-range"];
+      if (match && (match[1] || match[2]) && (!ifRange || ifRange === '"r1"')) {
+        const start = match[1] === "" ? Math.max(0, size - Number(match[2])) : Number(match[1]);
+        const end = match[1] !== "" && match[2] !== "" ? Math.min(Number(match[2]), size - 1) : size - 1;
+        if (start >= size) {
+          res.statusCode = 416;
+          res.setHeader("content-range", `bytes */${size}`);
+          return res.end();
+        }
+        res.statusCode = 206;
+        res.setHeader("content-range", `bytes ${start}-${end}/${size}`);
+        res.setHeader("content-length", String(end - start + 1));
+        return res.end(req.method === "HEAD" ? undefined : RANGED_BODY.subarray(start, end + 1));
+      }
+      res.setHeader("content-length", String(size));
+      return res.end(req.method === "HEAD" ? undefined : RANGED_BODY);
+    }
+    if (req.url.startsWith("/gzrange")) {
+      res.statusCode = 206;
+      res.setHeader("content-encoding", "gzip");
+      res.setHeader("content-range", "bytes 0-9/100");
+      return res.end(zlib.gzipSync("0123456789"));
     }
     if (req.url.startsWith("/etag")) {
       res.setHeader("content-type", "text/plain");

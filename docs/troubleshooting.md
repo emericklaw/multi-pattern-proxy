@@ -25,6 +25,9 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 | Every access log entry shows the same private IP | That's your reverse proxy's or `cloudflared`'s address: set [`TRUST_PROXY`](environment.md#trust_proxy) so its `X-Forwarded-For` header is used. |
 | `TRUST_PROXY: not an IP address, CIDR range or preset` | An entry in `TRUST_PROXY` is misspelt or not a valid address/range. Presets are `loopback`, `linklocal`, `uniquelocal` and `cloudflare`. |
 | `UPSTREAM_TIMEOUT must be a number of seconds ...` | The value isn't a number of seconds from 0 to 2147483 (no units such as `30s`). |
+| `416 Range not satisfiable` | The client asked to resume from a byte position past the end of the file, usually because the file changed and is now smaller. Delete the partial download and start again. |
+| `502 Invalid partial response from upstream` | The upstream answered a resumed download with a compressed or malformed partial response, which can't be passed on correctly. Retry the download from the start. |
+| `"Range" can't be in forward_headers` | Remove `Range` / `If-Range` from `forward_headers`: the proxy handles resumed downloads itself. |
 | `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
 | `500 Internal server error` | An unexpected error inside the proxy, for example a cache directory (`/cache`) that can't be written. The log has a `💥 Unhandled error` line with the details. |
 | `400 Bad request` | The request path couldn't be decoded, for example malformed percent-encoding such as `%E0%A4%A`. |

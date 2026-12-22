@@ -18,7 +18,7 @@ Upstream: GET https://api.github.com/search/repositories?q=flipper&page=2
 * Named (`/owner/twbs/tag/v1`) or positional (`/twbs/v1`) parameters, with path capture
 * File caching with per-service timeouts, an invalidation API and automatic cleanup
 * Users can send their own auth tokens (e.g. a GitHub API token), with automatic cache bypass
-* Wildcard allow-lists, CORS, streaming responses, and JSON/text access logs (with trusted-proxy support for real client IPs)
+* Wildcard allow-lists, CORS, streaming and resumable downloads, and JSON/text access logs (with trusted-proxy support for real client IPs)
 * Multi-architecture Docker images published to GHCR
 
 ## Quick start

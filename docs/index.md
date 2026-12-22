@@ -32,7 +32,7 @@ Response:  returned to the client (and cached, if enabled for the service)
 * **Placeholder-based URL construction** (`{owner}`, `{repository}`, `{tag}`, `{filename}`, etc.)
 * **File caching system** with configurable timeouts for improved performance
 * **Enhanced cache metadata** with request URLs, proxied URLs, and original headers
-* **Streaming responses**, with an idle timeout for stalled upstreams, `HEAD` and `304 Not Modified` support, and optional fixed-size chunked transfer encoding
+* **Streaming responses**, with an idle timeout for stalled upstreams, resumable downloads (`Range`), `HEAD` and `304 Not Modified` support, and optional fixed-size chunked transfer encoding
 * **Client-supplied auth tokens:** users can send their own token (e.g. a GitHub API token) through the proxy, with automatic cache bypass
 * **Upstream request headers** per service, with `${ENV_VAR}` substitution for secrets
 * **Response headers** with automatic content-length calculation

@@ -132,6 +132,8 @@ export function parseJsonServices(services, sourceLabel, { env = {}, logger } = 
         for (const headerName of svc.forward_headers) {
           if (typeof headerName !== "string" || !HEADER_NAME_REGEX.test(headerName)) {
             errors.push(`${where}: invalid forward_headers entry ${JSON.stringify(headerName)}`);
+          } else if (["range", "if-range"].includes(headerName.toLowerCase())) {
+            errors.push(`${where}: "${headerName}" can't be in forward_headers: the proxy handles ranges (resumed downloads) itself`);
           } else if (!forwardHeaders.includes(headerName.toLowerCase())) {
             forwardHeaders.push(headerName.toLowerCase());
           }

@@ -8,6 +8,7 @@ import {
   parsePositional,
   validatePlaceholders,
 } from "./params.js";
+import { ifRangeMatches, isSingleRange, parseRange } from "./range.js";
 
 // Responses with no usable upstream Content-Length are held in memory up to this size, so small
 // responses (most API calls) can still be sent with a Content-Length. Larger ones are streamed.
@@ -133,6 +134,14 @@ export function contentDisposition(filename) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
+/** Set a header in a plain headers object, replacing any existing one with the same name in another case. */
+function replaceHeader(headers, name, value) {
+  for (const existing of Object.keys(headers)) {
+    if (existing.toLowerCase() === name) delete headers[existing];
+  }
+  headers[name] = value;
+}
+
 function setContentDisposition(res, filename) {
   if (filename) res.setHeader("Content-Disposition", contentDisposition(filename));
 }
@@ -201,6 +210,15 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
 
     if (useCache && (await serveFromCache())) return;
 
+    // Resuming a download: ask the upstream for the same byte range. (fetch also sends
+    // "Accept-Encoding: identity" with a Range, as the Fetch standard requires: the range counts the
+    // bytes as sent, and a compressed body would be decompressed into different bytes.)
+    const rangeRequested = !isHead && isSingleRange(req.headers.range);
+    if (rangeRequested) {
+      replaceHeader(upstreamHeaders, "range", req.headers.range.trim());
+      if (req.headers["if-range"]) replaceHeader(upstreamHeaders, "if-range", req.headers["if-range"]);
+    }
+
     // Aborted if the upstream sends nothing for UPSTREAM_TIMEOUT, or the client disconnects
     const controller = new AbortController();
     const timer = idleTimer(timeoutMs, () => controller.abort(new UpstreamTimeoutError()));
@@ -223,10 +241,33 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       }
       logger.debug(`📡 Upstream response status: ${response.status}`);
 
+      if (rangeRequested && response.status === 416) {
+        response.body?.cancel().catch(() => {});
+        logger.warn(`❌ Range not satisfiable: ${req.headers.range}`);
+        const contentRange = response.headers.get("content-range");
+        if (contentRange) res.setHeader("Content-Range", contentRange);
+        return res.status(416).json({ error: "Range not satisfiable" });
+      }
+
       if (!response.ok) {
         response.body?.cancel().catch(() => {});
         logger.error(`❌ Upstream fetch failed with status: ${response.status}`);
         return res.status(response.status).json({ error: "Upstream fetch failed" });
+      }
+
+      // A partial response (the upstream honoured the range) is relayed as-is and never cached
+      const partial = response.status === 206;
+      if (partial) {
+        const encoding = response.headers.get("content-encoding");
+        const contentRange = response.headers.get("content-range");
+        if ((encoding && encoding.trim().toLowerCase() !== "identity") || !contentRange) {
+          response.body?.cancel().catch(() => {});
+          logger.error(`❌ Upstream sent a partial response that can't be relayed (Content-Encoding: ${encoding}, Content-Range: ${contentRange})`);
+          return res.status(502).json({ error: "Invalid partial response from upstream" });
+        }
+        res.status(206);
+        res.setHeader("Content-Range", contentRange);
+        logger.debug(`📐 Upstream returned range ${contentRange}`);
       }
 
       const contentType = response.headers.get("content-type") || "application/octet-stream";
@@ -253,6 +294,7 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       }
       setContentDisposition(res, params.filename || deriveFilenameFromUrl(targetUrl));
       setValidators(res, originalHeaders);
+      if (response.headers.get("accept-ranges")?.trim().toLowerCase() === "bytes") res.setHeader("Accept-Ranges", "bytes");
       if (useChunking) res.setHeader("Transfer-Encoding", "chunked");
       else if (contentLength !== null) res.setHeader("Content-Length", contentLength.toString());
 
@@ -333,7 +375,8 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       if (!streaming) res.setHeader("Content-Length", heldBytes.toString());
       for (const chunk of lastChunk ? [lastChunk] : held) await client.write(chunk);
       await client.end();
-      logger.info(`✅ Served ${service} request: ${bytes} bytes${useChunking ? ` in ${chunkedSize} byte chunks` : ""}`);
+      const rangeNote = partial ? ` (range ${res.getHeader("Content-Range")})` : "";
+      logger.info(`✅ Served ${service} request: ${bytes} bytes${rangeNote}${useChunking ? ` in ${chunkedSize} byte chunks` : ""}`);
     } catch (err) {
       cacheWriter?.abort();
       if (res.locals.accessLog) res.locals.accessLog.bytes = bytes;
@@ -399,8 +442,31 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
         return true;
       }
 
+      // Cached copies are complete files on disk, so any single range can be served from them
+      res.setHeader("Accept-Ranges", "bytes");
+      const originalHeaders = metadata.originalHeaders || {};
+      const range =
+        !isHead && req.headers.range !== undefined && ifRangeMatches(req.headers["if-range"], { etag: originalHeaders.etag, lastModified: originalHeaders["last-modified"] })
+          ? parseRange(req.headers.range, size)
+          : null;
+
+      if (range?.unsatisfiable) {
+        entry.close();
+        res.removeHeader("Content-Disposition");
+        res.setHeader("Content-Range", `bytes */${size}`);
+        logger.warn(`❌ Range not satisfiable: ${req.headers.range} (cached file is ${size} bytes)`);
+        res.status(416).json({ error: "Range not satisfiable" });
+        return true;
+      }
+
+      const length = range ? range.end - range.start + 1 : size;
+      if (range) {
+        res.status(206);
+        res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${size}`);
+        res.locals.accessLog.bytes = length;
+      }
       if (useChunking) res.setHeader("Transfer-Encoding", "chunked");
-      else res.setHeader("Content-Length", size.toString());
+      else res.setHeader("Content-Length", length.toString());
 
       if (isHead) {
         entry.close();
@@ -410,9 +476,10 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       }
 
       const detail = useChunking ? `chunk size: ${chunkedSize}` : `expires in: ${cacheExpiresInSeconds}s`;
+      const rangeNote = range ? `, range ${range.start}-${range.end}/${size}` : "";
       try {
-        await streamFile(entry.createStream(), createClientWriter(res, chunkedSize));
-        logger.info(`✅ Served ${service} request from cache: ${size} bytes (age: ${cacheAgeSeconds}s, ${detail})`);
+        await streamFile(entry.createStream(range ? { start: range.start, end: range.end } : {}), createClientWriter(res, chunkedSize));
+        logger.info(`✅ Served ${service} request from cache: ${length} bytes (age: ${cacheAgeSeconds}s, ${detail}${rangeNote})`);
       } catch (err) {
         if (err instanceof ClientGoneError) {
           logger.warn(`🔌 Client disconnected during cached ${service} response`);

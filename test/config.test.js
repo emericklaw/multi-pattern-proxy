@@ -140,6 +140,8 @@ describe("parseJsonServices", () => {
     [[{ name: "a", url: "http://x", cache: 1.5 }], '"cache" must be a non-negative integer'],
     [[{ name: "a", url: "http://x", cache: -1 }], '"cache" must be a non-negative integer'],
     [[{ name: "a", url: "http://x", chunked_size: "8" }], '"chunked_size" must be a non-negative integer'],
+    [[{ name: "a", url: "http://x", forward_headers: ["Range"] }], `"Range" can't be in forward_headers: the proxy handles ranges (resumed downloads) itself`],
+    [[{ name: "a", url: "http://x", forward_headers: ["if-range"] }], `"if-range" can't be in forward_headers: the proxy handles ranges (resumed downloads) itself`],
     [[{ name: "a", url: "http://x", headers: ["x"] }], '"headers" must be an object of header names to string values'],
     [[{ name: "a", url: "http://x", headers: { "Bad Name": "v" } }], 'invalid header name "Bad Name"'],
     [[{ name: "a", url: "http://x", headers: { "X-N": 5 } }], 'header "X-N" must be a string'],
