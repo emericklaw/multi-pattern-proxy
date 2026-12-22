@@ -20,6 +20,11 @@ afterEach(async () => {
 const KEY = "test-cache-key-123";
 const positional = { USE_POSITIONAL_PARAMS: "true" };
 
+/** A request that finishes only once the whole response has arrived, so requests run strictly one after another. */
+function request(url, options) {
+  return fetch(url, options).then((res) => res.text());
+}
+
 function admin(method, path, key) {
   const headers = key === undefined ? {} : { Authorization: key };
   return fetch(proxy.url + path, { method, headers }).then(async (res) => ({ status: res.status, json: await res.json().catch(() => undefined) }));
@@ -46,8 +51,8 @@ describe("cache management endpoints", () => {
       env: { ...positional, CACHE_API_KEY: KEY },
       services: [{ name: "c", url: `${upstream.url}/inv/{1}`, cache: 60 }, { name: "empty", url: `${upstream.url}/{1}`, cache: 60 }],
     });
-    await fetch(`${proxy.url}/service/c/1`);
-    await fetch(`${proxy.url}/service/c/2`);
+    await request(`${proxy.url}/service/c/1`);
+    await request(`${proxy.url}/service/c/2`);
     expect((await fetch(`${proxy.url}/service/c/1`)).headers.get("x-cache")).toBe("HIT");
 
     expect(await admin("DELETE", "/invalidate-cache/c", `Bearer ${KEY}`)).toEqual({
@@ -65,7 +70,7 @@ describe("cache management endpoints", () => {
 
   it("runs a manual cleanup", async () => {
     proxy = await startProxy({ env: { ...positional, CACHE_API_KEY: KEY }, services: [{ name: "c", url: `${upstream.url}/cl/{1}`, cache: 60 }] });
-    await fetch(`${proxy.url}/service/c/1`);
+    await request(`${proxy.url}/service/c/1`);
     expect(await admin("POST", "/cleanup-cache", `Bearer ${KEY}`)).toEqual({
       status: 200,
       json: { success: true, message: "Cache cleanup completed: removed 0 expired files", cleanedFiles: 0 },
@@ -94,10 +99,10 @@ describe("access logs", () => {
       services: [{ name: "s", url: `${upstream.url}/log/{1}`, cache: 60, forward_headers: ["Authorization"] }],
     });
 
-    await fetch(`${proxy.url}/service/s/a`);
-    await fetch(`${proxy.url}/service/s/a`);
-    await fetch(`${proxy.url}/service/s/a`, { headers: { Authorization: "Bearer SECRET-TOKEN" } });
-    await fetch(`${proxy.url}/service/nope/a`);
+    await request(`${proxy.url}/service/s/a`);
+    await request(`${proxy.url}/service/s/a`);
+    await request(`${proxy.url}/service/s/a`, { headers: { Authorization: "Bearer SECRET-TOKEN" } });
+    await request(`${proxy.url}/service/nope/a`);
 
     const entries = (await waitForLines(jsonLog, 4)).map((l) => JSON.parse(l));
     expect(entries.map((e) => e.cache)).toEqual(["MISS", "HIT", "BYPASS", undefined]);
@@ -141,7 +146,7 @@ describe("access logs", () => {
       proxy = await startProxy({ env, services: [{ name: "s", url: `${upstream.url}/ip/{1}` }] });
 
       // The client claims an address; the load balancer appends the address it saw
-      await fetch(`${proxy.url}/service/s/a`, { headers: { "X-Forwarded-For": "198.51.100.7, 203.0.113.9" } });
+      await request(`${proxy.url}/service/s/a`, { headers: { "X-Forwarded-For": "198.51.100.7, 203.0.113.9" } });
       const [entry] = (await waitForLines(jsonLog, 1)).map((l) => JSON.parse(l));
       expect(entry.ip).toMatch(expected instanceof RegExp ? expected : new RegExp(`^${expected.replace(/\./g, "\\.")}$`));
     });
