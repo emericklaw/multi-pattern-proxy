@@ -87,9 +87,10 @@ describe("startup log", () => {
         cache: 60,
         headers: { Authorization: "Bearer ${GH_TOKEN}", Accept: "application/json" },
         forward_headers: ["Authorization"],
+        forward_query: ["sort", "order"],
         extra: true,
       },
-      { name: "dl", url: "https://example.com/{1}", chunked_size: 4096 },
+      { name: "dl", url: "https://example.com/{1}", chunked_size: 4096, forward_query: true },
     ]);
     const { exitCode, output } = await start({
       CONFIG_FILE: file,
@@ -115,6 +116,8 @@ describe("startup log", () => {
       "     URL pattern: https://api.github.com/search/repositories?q={1}&page={2}",
       "     Cache timeout: 60 seconds",
       "     Forwarded client headers: authorization (requests sending these bypass the cache)",
+      "     Forwarded query parameters: sort, order (each combination is cached separately)",
+      "     Forwarded query parameters: all\n",
       "       Authorization: Bearer ${GH_TOKEN}",
       "       Accept: *** (literal value)",
       "     Example URL: /service/gs/<value1>/<value2>",

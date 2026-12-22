@@ -20,6 +20,7 @@ Services can be configured in three ways. **Exactly one** of `CONFIG_FILE`, `URL
 | `chunked_size` | | integer | Chunk size in bytes for chunked transfer encoding. Omit or set to `0` to disable chunking. |
 | `headers` | | object | Request headers sent to the upstream, such as auth tokens. Values can reference environment variables with `${VAR_NAME}`. See [Fixed Upstream Headers](authentication.md#fixed-upstream-headers-headers). |
 | `forward_headers` | | array | Names of client request headers to pass through to the upstream, such as `["Authorization"]` so users can send their own token. Requests that send any of these headers bypass the cache. `Range` and `If-Range` aren't allowed: the proxy handles [resumed downloads](caching.md#resuming-downloads) itself. See [Client-Supplied Tokens](authentication.md#client-supplied-tokens-forward_headers). |
+| `forward_query` | | `true` or array | Pass the client's query string through to the upstream: `true` for every parameter, or a list of names such as `["sort", "order"]` for only those. Parameters the URL pattern already has are never overridden. Off when omitted. See [Query Strings](url-format.md#query-strings). |
 | `description` | | string | A free-text note for your own reference. The proxy ignores it. |
 
 The proxy ignores unknown fields and logs a warning for each one. It reports invalid entries all together at startup (missing `name` or `url`, a duplicate name, a non-integer `cache`, and so on) and then exits, so a bad config never half-loads.
@@ -40,7 +41,8 @@ A complete example is in [`services.example.json`](https://github.com/emericklaw
     "description": "GitHub repository search with paging: /service/gs/<query>/<page>",
     "url": "https://api.github.com/search/repositories?q={1}&per_page=10&page={2}",
     "cache": 60,
-    "forward_headers": ["Authorization"]
+    "forward_headers": ["Authorization"],
+    "forward_query": ["sort", "order"]
   }
 ]
 ```

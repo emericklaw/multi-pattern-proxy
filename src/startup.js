@@ -62,6 +62,10 @@ export function logStartup(config, { logger, cache }) {
     if (svc.forwardHeaders) {
       log(`     Forwarded client headers: ${svc.forwardHeaders.join(", ")}${svc.cache > 0 ? " (requests sending these bypass the cache)" : ""}`);
     }
+    if (svc.forwardQuery) {
+      const names = svc.forwardQuery === "all" ? "all" : svc.forwardQuery.join(", ");
+      log(`     Forwarded query parameters: ${names}${svc.cache > 0 ? " (each combination is cached separately)" : ""}`);
+    }
     if (svc.headerTemplates) {
       log(`     Upstream headers:`);
       for (const [headerName, template] of Object.entries(svc.headerTemplates)) {

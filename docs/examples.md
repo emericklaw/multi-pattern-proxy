@@ -57,11 +57,12 @@ A proxy for GitHub search and repository contents, where users can send their ow
 [
   {
     "name": "gs",
-    "description": "Repository search: /service/gs/<query>/<page>",
+    "description": "Repository search: /service/gs/<query>/<page>[?sort=stars&order=desc]",
     "url": "https://api.github.com/search/repositories?q={1}&per_page=10&page={2}",
     "cache": 60,
     "headers": { "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" },
-    "forward_headers": ["Authorization"]
+    "forward_headers": ["Authorization"],
+    "forward_query": ["sort", "order"]
   },
   {
     "name": "gh",
@@ -106,6 +107,9 @@ services:
 ```bash
 # Anonymous search (cached for 60 seconds, shares the server's anonymous GitHub rate limit)
 curl https://proxy.example.com/service/gs/flipper/1
+
+# Sorted by stars (sort and order are passed through by forward_query)
+curl "https://proxy.example.com/service/gs/flipper/1?sort=stars&order=desc"
 
 # Search with the user's own token (sent to GitHub, never cached)
 curl -H "Authorization: Bearer github_pat_xxx" https://proxy.example.com/service/gs/flipper/2

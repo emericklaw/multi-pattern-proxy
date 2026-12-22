@@ -23,7 +23,10 @@ export const HEADER_NAME_REGEX = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 export const SERVICE_NAME_REGEX = /^[A-Za-z0-9_.-]+$/;
 
 const ENV_REF_REGEX = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-const ALLOWED_FIELDS = new Set(["name", "url", "cache", "chunked_size", "description", "headers", "forward_headers"]);
+const ALLOWED_FIELDS = new Set(["name", "url", "cache", "chunked_size", "description", "headers", "forward_headers", "forward_query"]);
+
+// Query parameter names for forward_query: anything that can't split or end a query string
+const QUERY_NAME_REGEX = /^[^&=#?]+$/;
 
 /** Resolve ${ENV_VAR} references in a header value. Returns { value, missing[] }. */
 export function resolveEnvRefs(template, env) {
@@ -141,6 +144,23 @@ export function parseJsonServices(services, sourceLabel, { env = {}, logger } = 
       }
     }
 
+    // forward_query: true (every client query parameter), false, or a list of parameter names
+    let forwardQuery;
+    if (svc.forward_query === true) {
+      forwardQuery = "all";
+    } else if (Array.isArray(svc.forward_query) && svc.forward_query.length > 0) {
+      forwardQuery = [];
+      for (const name of svc.forward_query) {
+        if (typeof name !== "string" || !QUERY_NAME_REGEX.test(name)) {
+          errors.push(`${where}: invalid forward_query entry ${JSON.stringify(name)}`);
+        } else if (!forwardQuery.includes(name)) {
+          forwardQuery.push(name);
+        }
+      }
+    } else if (svc.forward_query !== undefined && svc.forward_query !== false) {
+      errors.push(`${where}: "forward_query" must be true, false or a list of parameter names`);
+    }
+
     const unknown = Object.keys(svc).filter((k) => !ALLOWED_FIELDS.has(k));
     if (unknown.length > 0) {
       logger?.warn(`⚠️  ${sourceLabel}: ${where} has unknown field(s) ignored: ${unknown.join(", ")}`);
@@ -155,6 +175,8 @@ export function parseJsonServices(services, sourceLabel, { env = {}, logger } = 
       headerTemplates: Object.keys(resolvedHeaders).length > 0 ? svc.headers : undefined,
       // Lower-cased client request header names passed through to the upstream
       forwardHeaders: forwardHeaders.length > 0 ? forwardHeaders : undefined,
+      // Client query parameters merged into the upstream URL: "all" or a list of names
+      forwardQuery,
     };
   });
 

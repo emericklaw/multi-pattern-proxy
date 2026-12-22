@@ -4,6 +4,7 @@ import {
   deriveFilenameFromUrl,
   hasDotSegment,
   isAllowed,
+  mergeQuery,
   parseNamed,
   parsePositional,
   placeholdersOf,
@@ -125,3 +126,44 @@ describe("hasDotSegment", () => {
   });
 });
 
+describe("mergeQuery", () => {
+  it("returns the target unchanged without a client query", () => {
+    expect(mergeQuery("http://x/a?q=1", "", "all")).toBe("http://x/a?q=1");
+    expect(mergeQuery("http://x/a", "&&", "all")).toBe("http://x/a");
+  });
+
+  it("adds a query string, or appends to an existing one", () => {
+    expect(mergeQuery("http://x/a", "sort=stars&order=desc", "all")).toBe("http://x/a?sort=stars&order=desc");
+    expect(mergeQuery("http://x/a?q=1", "sort=stars", "all")).toBe("http://x/a?q=1&sort=stars");
+    expect(mergeQuery("http://x/a?", "sort=stars", "all")).toBe("http://x/a?sort=stars");
+    expect(mergeQuery("http://x/a?q=1&", "sort=stars", "all")).toBe("http://x/a?q=1&sort=stars");
+  });
+
+  it("only passes listed names when given a list", () => {
+    expect(mergeQuery("http://x/a", "sort=stars&nocache=1&order=desc", ["sort", "order"])).toBe("http://x/a?sort=stars&order=desc");
+    expect(mergeQuery("http://x/a", "nocache=1", ["sort"])).toBe("http://x/a");
+    expect(mergeQuery("http://x/a", "Sort=stars", ["sort"])).toBe("http://x/a"); // names are case-sensitive
+  });
+
+  it("never overrides a parameter the URL already has (fixed or from a placeholder)", () => {
+    const target = "http://x/search?q=flipper&per_page=10&page=1";
+    expect(mergeQuery(target, "q=other&per_page=100&sort=stars", "all")).toBe(`${target}&sort=stars`);
+    // Matched on the decoded name
+    expect(mergeQuery("http://x/a?per%5Fpage=10", "per_page=100", "all")).toBe("http://x/a?per%5Fpage=10");
+  });
+
+  it("keeps repeated names and the client's encoding exactly", () => {
+    expect(mergeQuery("http://x/a", "tag=a&tag=b", "all")).toBe("http://x/a?tag=a&tag=b");
+    expect(mergeQuery("http://x/a", "q=a+b&x=%2B1&y=c%20d&flag", "all")).toBe("http://x/a?q=a+b&x=%2B1&y=c%20d&flag");
+    expect(mergeQuery("http://x/a", "my+name=1&my%20other=2", ["my name", "my other"])).toBe("http://x/a?my+name=1&my%20other=2");
+  });
+
+  it("drops pairs whose name can't be decoded", () => {
+    expect(mergeQuery("http://x/a", "bad%E0%A4=1&ok=2", "all")).toBe("http://x/a?ok=2");
+  });
+
+  it("inserts the query before a fragment", () => {
+    expect(mergeQuery("http://x/a#top", "sort=stars", "all")).toBe("http://x/a?sort=stars#top");
+    expect(mergeQuery("http://x/a?q=1#top", "sort=stars", "all")).toBe("http://x/a?q=1&sort=stars#top");
+  });
+});

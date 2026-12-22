@@ -90,6 +90,47 @@ export function buildUrl(pattern, params) {
 }
 
 /**
+ * Merge the client's query string into the target URL (forward_query).
+ * `rawQuery` is the request's query string as sent (still percent-encoded); `forwardQuery` is
+ * "all" or a list of parameter names to pass. Kept pairs are appended exactly as the client sent
+ * them, so their encoding (e.g. "+" for spaces) is unchanged. A parameter the target URL already
+ * has, from the pattern or a {placeholder}, is never overridden: the client's pair is dropped.
+ */
+export function mergeQuery(targetUrl, rawQuery, forwardQuery, logger) {
+  if (!rawQuery) return targetUrl;
+
+  const hashIndex = targetUrl.indexOf("#");
+  const base = hashIndex < 0 ? targetUrl : targetUrl.slice(0, hashIndex);
+  const fragment = hashIndex < 0 ? "" : targetUrl.slice(hashIndex);
+  const queryIndex = base.indexOf("?");
+  const existing = new Set(queryIndex < 0 ? [] : new URLSearchParams(base.slice(queryIndex + 1)).keys());
+
+  const kept = [];
+  for (const pair of rawQuery.split("&")) {
+    if (!pair) continue;
+    const rawName = pair.split("=", 1)[0];
+    let name;
+    try {
+      name = decodeURIComponent(rawName.replace(/\+/g, " "));
+    } catch {
+      logger?.debug(`🔍 Query parameter dropped (invalid encoding): ${pair}`);
+      continue;
+    }
+    if (forwardQuery !== "all" && !forwardQuery.includes(name)) {
+      logger?.debug(`🔍 Query parameter dropped (not in forward_query): ${name}`);
+    } else if (existing.has(name)) {
+      logger?.debug(`🔍 Query parameter dropped (set by the URL pattern): ${name}`);
+    } else {
+      kept.push(pair);
+    }
+  }
+  if (kept.length === 0) return targetUrl;
+
+  const separator = queryIndex < 0 ? "?" : base.endsWith("?") || base.endsWith("&") ? "" : "&";
+  return `${base}${separator}${kept.join("&")}${fragment}`;
+}
+
+/**
  * A filename from the last path segment of a URL, used for Content-Disposition when the
  * request doesn't supply an explicit {filename} parameter.
  */

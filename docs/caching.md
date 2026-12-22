@@ -37,7 +37,7 @@ URL_PATTERNS="github=https://github.com/{owner}/{repo}/releases/download/{tag}/{
   - `X-Cache-Expires-At: 2026-02-01T15:30:45.123Z` - Absolute expiry timestamp
   - `Cache-Control: public, max-age=175` - Standard HTTP cache control (`no-cache` if disabled, `private, no-store` if the request carried forwarded client headers)
 * **Cache conditions**: Only successful responses (HTTP 200) are cached, and never responses to requests that carried forwarded client headers
-* **Cache naming**: Files are cached using MD5 hash of the target URL
+* **Cache naming**: Files are cached using MD5 hash of the target URL. With [`forward_query`](url-format.md#query-strings), the forwarded parameters are part of the target URL, so each combination is cached separately
 
 ## Cache Management
 

@@ -28,6 +28,8 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 | `416 Range not satisfiable` | The client asked to resume from a byte position past the end of the file, usually because the file changed and is now smaller. Delete the partial download and start again. |
 | `502 Invalid partial response from upstream` | The upstream answered a resumed download with a compressed or malformed partial response, which can't be passed on correctly. Retry the download from the start. |
 | `"Range" can't be in forward_headers` | Remove `Range` / `If-Range` from `forward_headers`: the proxy handles resumed downloads itself. |
+| `"forward_query" must be true, false or a list of parameter names` / `invalid forward_query entry` | `forward_query` must be `true`, `false`, or a non-empty list of parameter names. Names can't contain `&`, `=`, `#` or `?`. |
+| A query parameter doesn't reach the upstream | The service has no `forward_query`, the name isn't in its list, or the URL pattern already sets that parameter (the pattern wins). Run with `LOG_LEVEL=DEBUG` to see why each parameter was dropped. |
 | `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
 | `500 Internal server error` | An unexpected error inside the proxy, for example a cache directory (`/cache`) that can't be written. The log has a `💥 Unhandled error` line with the details. |
 | `400 Bad request` | The request path couldn't be decoded, for example malformed percent-encoding such as `%E0%A4%A`. |

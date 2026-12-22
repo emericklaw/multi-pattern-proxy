@@ -108,6 +108,24 @@ describe("loadConfig: configuration source", () => {
 describe("parseJsonServices", () => {
   const parse = (list, opts) => parseJsonServices(list, "TEST", opts);
 
+  it("reads forward_query", () => {
+    const logger = { warn: vi.fn() };
+    const services = parse(
+      [
+        { name: "all", url: "http://x", forward_query: true },
+        { name: "list", url: "http://x", forward_query: ["sort", "order", "sort"] },
+        { name: "off", url: "http://x", forward_query: false },
+        { name: "unset", url: "http://x" },
+      ],
+      { logger },
+    );
+    expect(services.all.forwardQuery).toBe("all");
+    expect(services.list.forwardQuery).toEqual(["sort", "order"]);
+    expect(services.off.forwardQuery).toBeUndefined();
+    expect(services.unset.forwardQuery).toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+  });
+
   it("normalises a valid service", () => {
     expect(parse([{ name: "a", url: " http://x/{1} ", cache: 10, chunked_size: 20, description: "d" }]).a).toEqual({
       url: "http://x/{1}",
@@ -148,6 +166,11 @@ describe("parseJsonServices", () => {
     [[{ name: "a", url: "http://x", headers: { A: "${NOPE} ${ALSO_NOPE}" } }], 'header "A" references unset environment variable(s): NOPE, ALSO_NOPE'],
     [[{ name: "a", url: "http://x", forward_headers: "Authorization" }], '"forward_headers" must be an array of header names'],
     [[{ name: "a", url: "http://x", forward_headers: ["ok", 3] }], "invalid forward_headers entry 3"],
+    [[{ name: "a", url: "http://x", forward_query: "sort" }], '"forward_query" must be true, false or a list of parameter names'],
+    [[{ name: "a", url: "http://x", forward_query: [] }], '"forward_query" must be true, false or a list of parameter names'],
+    [[{ name: "a", url: "http://x", forward_query: ["ok", 3] }], "invalid forward_query entry 3"],
+    [[{ name: "a", url: "http://x", forward_query: ["a=b"] }], 'invalid forward_query entry "a=b"'],
+    [[{ name: "a", url: "http://x", forward_query: [""] }], 'invalid forward_query entry ""'],
   ])("rejects %j", (list, message) => {
     const err = configError(() => parse(list));
     expect(err.lines[0]).toBe("❌ Invalid service configuration in TEST:");

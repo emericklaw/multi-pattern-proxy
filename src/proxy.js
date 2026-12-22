@@ -4,6 +4,7 @@ import {
   deriveFilenameFromUrl,
   hasDotSegment,
   isAllowed,
+  mergeQuery,
   parseNamed,
   parsePositional,
   validatePlaceholders,
@@ -134,6 +135,13 @@ export function contentDisposition(filename) {
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
+/** The request's query string as the client sent it (still percent-encoded), or "". */
+function rawQueryOf(req) {
+  const url = req.originalUrl || req.url;
+  const index = url.indexOf("?");
+  return index < 0 ? "" : url.slice(index + 1);
+}
+
 /** Set a header in a plain headers object, replacing any existing one with the same name in another case. */
 function replaceHeader(headers, name, value) {
   for (const existing of Object.keys(headers)) {
@@ -193,7 +201,8 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
       return res.status(403).json({ error: "Request not allowed" });
     }
 
-    const targetUrl = buildUrl(svc.url, params);
+    let targetUrl = buildUrl(svc.url, params);
+    if (svc.forwardQuery) targetUrl = mergeQuery(targetUrl, rawQueryOf(req), svc.forwardQuery, logger);
     logger.debug(`🎯 Target URL: ${targetUrl}`);
 
     const isHead = req.method === "HEAD";

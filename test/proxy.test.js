@@ -76,6 +76,54 @@ describe("URL building", () => {
   });
 });
 
+describe("forwarded query strings", () => {
+  it("are ignored unless the service sets forward_query", async () => {
+    proxy = await startProxy({ env: positional, services: [{ name: "s", url: `${upstream.url}/fq-off/{1}?fixed=1` }] });
+    expect((await get("/service/s/a?sort=stars")).json.url).toBe("/fq-off/a?fixed=1");
+  });
+
+  it("are merged into the pattern's query string, or added when it has none", async () => {
+    proxy = await startProxy({
+      env: positional,
+      services: [
+        { name: "q", url: `${upstream.url}/fq-merge/search?q={1}&per_page=10`, forward_query: true },
+        { name: "p", url: `${upstream.url}/fq-plain/{1}`, forward_query: true },
+      ],
+    });
+    expect((await get("/service/q/flipper?sort=stars&order=desc")).json.url).toBe("/fq-merge/search?q=flipper&per_page=10&sort=stars&order=desc");
+    expect((await get("/service/p/a?x=a+b&y=%2B1")).json.url).toBe("/fq-plain/a?x=a+b&y=%2B1");
+  });
+
+  it("only pass listed names, and never override the pattern's own parameters", async () => {
+    proxy = await startProxy({
+      env: positional,
+      services: [{ name: "q", url: `${upstream.url}/fq-list/search?q={1}&per_page=10`, forward_query: ["sort", "per_page", "q"] }],
+    });
+    const res = await get("/service/q/flipper?sort=stars&per_page=100&q=other&nocache=123");
+    expect(res.json.url).toBe("/fq-list/search?q=flipper&per_page=10&sort=stars");
+  });
+
+  it("are part of the cache key", async () => {
+    proxy = await startProxy({ env: positional, services: [{ name: "c", url: `${upstream.url}/fq-cache/{1}`, cache: 60, forward_query: ["sort"] }] });
+    expect((await get("/service/c/a?sort=stars")).headers.get("x-cache")).toBe("MISS");
+    expect((await get("/service/c/a?sort=forks")).headers.get("x-cache")).toBe("MISS");
+    const hit = await get("/service/c/a?sort=stars");
+    expect(hit.headers.get("x-cache")).toBe("HIT");
+    expect(hit.json.url).toBe("/fq-cache/a?sort=stars");
+    // A parameter that isn't forwarded doesn't create a new entry
+    expect((await get("/service/c/a?sort=stars&nocache=1")).headers.get("x-cache")).toBe("HIT");
+  });
+
+  it("don't affect ALLOWED, which still checks the path parameters", async () => {
+    proxy = await startProxy({
+      env: { ...positional, ALLOWED: "1=twbs" },
+      services: [{ name: "a", url: `${upstream.url}/fq-allowed/{1}`, forward_query: true }],
+    });
+    expect((await get("/service/a/other?1=twbs")).status).toBe(403);
+    expect((await get("/service/a/twbs?x=1")).json.url).toBe("/fq-allowed/twbs?x=1");
+  });
+});
+
 describe("request validation", () => {
   it("returns 400 for an unknown service", async () => {
     proxy = await startProxy({ services: [{ name: "a", url: `${upstream.url}/{x}` }] });
