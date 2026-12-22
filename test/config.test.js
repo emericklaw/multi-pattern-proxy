@@ -77,6 +77,7 @@ describe("loadConfig: configuration source", () => {
       allowed: [],
       cacheApiKey: undefined,
       cacheCleanupInterval: 1800,
+      upstreamTimeout: 30,
       accessLogJson: null,
       accessLogText: null,
       version: "DEV",
@@ -247,6 +248,19 @@ describe("loadConfig: validation of other settings", () => {
   it("accepts a valid CACHE_CLEANUP_INTERVAL", () => {
     expect(loadConfig({ URL_PATTERN: "http://x", CACHE_CLEANUP_INTERVAL: " 3600 " }).cacheCleanupInterval).toBe(3600);
     expect(loadConfig({ URL_PATTERN: "http://x", CACHE_CLEANUP_INTERVAL: "2147483" }).cacheCleanupInterval).toBe(2147483);
+  });
+
+  it.each(["abc", "-1", "10s", "1e3", "2147484"])("rejects UPSTREAM_TIMEOUT=%j", (value) => {
+    expect(configError(() => loadConfig({ URL_PATTERN: "http://x", UPSTREAM_TIMEOUT: value })).lines).toEqual([
+      `❌ UPSTREAM_TIMEOUT must be a number of seconds between 0 (no timeout) and 2147483 (got "${value}")`,
+    ]);
+  });
+
+  it("accepts UPSTREAM_TIMEOUT in seconds, including 0 (disabled) and fractions", () => {
+    const timeout = (value) => loadConfig({ URL_PATTERN: "http://x", UPSTREAM_TIMEOUT: value }).upstreamTimeout;
+    expect(timeout(" 60 ")).toBe(60);
+    expect(timeout("0")).toBe(0);
+    expect(timeout("2.5")).toBe(2.5);
   });
 
   it("validates legacy URL_PATTERNS service names like JSON ones", () => {

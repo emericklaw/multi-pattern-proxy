@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { text } from "node:stream/consumers";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCache } from "../src/cache.js";
@@ -34,18 +35,19 @@ describe("createCache", () => {
     expect(fs.existsSync(path.join(dir, "svc"))).toBe(true);
   });
 
-  it("writes and reads back content and metadata", () => {
+  it("writes and reads back content and metadata", async () => {
     const { cache } = makeCache();
     const p = cache.paths("svc", cache.keyFor("https://x/a"));
     cache.write(p, Buffer.from("hello"), "text/plain", { etag: "1" }, "https://x/a", "/service/svc/a");
 
-    const { content, metadata } = cache.read(p);
-    expect(content.toString()).toBe("hello");
+    const { metadata, size, createStream } = cache.open(p);
+    expect(size).toBe(5);
+    expect(await text(createStream())).toBe("hello");
     expect(metadata).toMatchObject({ proxiedUrl: "https://x/a", requestUrl: "/service/svc/a", contentType: "text/plain", originalHeaders: { etag: "1" } });
     expect(typeof metadata.timestamp).toBe("number");
   });
 
-  it("replaces cache files atomically, so readers never see a partly written file", () => {
+  it("replaces cache files atomically, so readers never see a partly written file", async () => {
     const { dir, cache } = makeCache();
     const p = cache.paths("svc", "atomic");
     cache.write(p, Buffer.from("old content"), "text/plain");
@@ -58,8 +60,60 @@ describe("createCache", () => {
     fs.closeSync(fd);
     expect(buf.subarray(0, n).toString()).toBe("old content");
 
-    expect(cache.read(p).content.toString()).toBe("new");
+    expect(await text(cache.open(p).createStream())).toBe("new");
     expect(fs.readdirSync(path.join(dir, "svc")).sort()).toEqual(["atomic.cache", "atomic.meta"]);
+  });
+
+  it("streams a new entry into place only when it is committed", async () => {
+    const { dir, cache } = makeCache();
+    const p = cache.paths("svc", "streamed");
+    const writer = cache.openWriter(p);
+    await writer.write(Buffer.from("hel"));
+    await writer.write(Buffer.from("lo"));
+    expect(cache.isValid(p, 60)).toBe(false);
+    expect(fs.readdirSync(path.join(dir, "svc"))).toEqual([expect.stringMatching(/^streamed\.cache\.\d+\.[0-9a-f]+\.tmp$/)]);
+
+    await writer.commit({ contentType: "text/plain", proxiedUrl: "https://x/s", requestUrl: "/r" });
+    expect(cache.isValid(p, 60)).toBe(true);
+    const entry = cache.open(p);
+    expect(entry.metadata).toMatchObject({ contentType: "text/plain", proxiedUrl: "https://x/s", requestUrl: "/r" });
+    expect(await text(entry.createStream())).toBe("hello");
+    expect(fs.readdirSync(path.join(dir, "svc")).sort()).toEqual(["streamed.cache", "streamed.meta"]);
+  });
+
+  it("leaves no trace of an aborted entry, and keeps the previous one", async () => {
+    const { dir, cache } = makeCache();
+    const p = cache.paths("svc", "aborted");
+    cache.write(p, Buffer.from("previous"), "text/plain");
+    const writer = cache.openWriter(p);
+    await writer.write(Buffer.from("partial"));
+    writer.abort();
+    expect(await text(cache.open(p).createStream())).toBe("previous");
+    expect(fs.readdirSync(path.join(dir, "svc")).sort()).toEqual(["aborted.cache", "aborted.meta"]);
+  });
+
+  it("logs, rather than throws, when a streamed entry can't be written", async () => {
+    const { cache } = makeCache();
+    const writer = cache.openWriter({ content: "/nonexistent/dir/x.cache", metadata: "/nonexistent/dir/x.meta" });
+    await writer.write(Buffer.from("data"));
+    await writer.commit({ contentType: "text/plain" });
+    expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/^Error writing cache files: .*ENOENT/));
+  });
+
+  it("removes temporary files abandoned for over an hour during cleanup", () => {
+    const { dir, cache } = makeCache();
+    const serviceDir = path.join(dir, "svc");
+    cache.paths("svc", "x");
+    const abandoned = path.join(serviceDir, "a.cache.1.abc.tmp");
+    const live = path.join(serviceDir, "b.cache.1.def.tmp");
+    fs.writeFileSync(abandoned, "x");
+    fs.writeFileSync(live, "x");
+    const old = new Date(Date.now() - 61 * 60 * 1000);
+    fs.utimesSync(abandoned, old, old);
+
+    cache.cleanExpired();
+    expect(fs.existsSync(abandoned)).toBe(false);
+    expect(fs.existsSync(live)).toBe(true);
   });
 
   it("treats entries as valid until the timeout passes", () => {
@@ -77,7 +131,7 @@ describe("createCache", () => {
     const p = cache.paths("svc", "broken");
     fs.writeFileSync(p.metadata, "not json");
     fs.writeFileSync(p.content, "x");
-    expect(cache.read(p)).toBeNull();
+    expect(cache.open(p)).toBeNull();
     expect(logger.error).toHaveBeenCalledWith(expect.stringMatching(/^Error reading cache files: /));
   });
 

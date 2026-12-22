@@ -58,7 +58,10 @@ async function startInProcess(env, cacheDirOverride) {
     cacheDir,
     logs: () => lines.join("\n"),
     stop: async () => {
-      await new Promise((resolve) => server.close(resolve));
+      // Don't wait for clients' keep-alive connections to time out
+      const closed = new Promise((resolve) => server.close(resolve));
+      server.closeAllConnections();
+      await closed;
       app.locals.close();
     },
   };

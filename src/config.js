@@ -212,6 +212,19 @@ function parseCleanupInterval(value) {
   return seconds;
 }
 
+// setTimeout has the same limit as setInterval
+function parseUpstreamTimeout(value) {
+  if (value === undefined || value === "") return 30;
+  const trimmed = String(value).trim();
+  const seconds = /^\d+(\.\d+)?$/.test(trimmed) ? Number(trimmed) : NaN;
+  if (!(seconds >= 0 && seconds <= MAX_INTERVAL_SECONDS)) {
+    throw new ConfigError([
+      `❌ UPSTREAM_TIMEOUT must be a number of seconds between 0 (no timeout) and ${MAX_INTERVAL_SECONDS} (got "${value}")`,
+    ]);
+  }
+  return seconds;
+}
+
 /** Parse ALLOWED rules ("key=value;key=value,...") into objects of key -> anchored RegExp, with * wildcards. */
 export function parseAllowed(value = "") {
   return value
@@ -282,6 +295,7 @@ export function loadConfig(env, { logger, readFile = (p) => fs.readFileSync(p, "
     allowed: parseAllowed(env.ALLOWED || ""),
     cacheApiKey: env.CACHE_API_KEY,
     cacheCleanupInterval: parseCleanupInterval(env.CACHE_CLEANUP_INTERVAL),
+    upstreamTimeout: parseUpstreamTimeout(env.UPSTREAM_TIMEOUT),
     accessLogJson: env.ACCESS_LOG_FILE_JSON || null,
     accessLogText: env.ACCESS_LOG_FILE_TEXT || null,
     version: env.APP_VERSION || "DEV",

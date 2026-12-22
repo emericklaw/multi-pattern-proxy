@@ -9,21 +9,96 @@ import {
   validatePlaceholders,
 } from "./params.js";
 
-/** Write `buffer` to the response in `chunkSize` pieces using chunked transfer encoding. */
-export function sendChunkedResponse(res, buffer, chunkSize) {
-  res.setHeader("Transfer-Encoding", "chunked");
-  let offset = 0;
+// Responses with no usable upstream Content-Length are held in memory up to this size, so small
+// responses (most API calls) can still be sent with a Content-Length. Larger ones are streamed.
+export const BUFFER_LIMIT = 1024 * 1024;
 
-  function sendNextChunk() {
-    if (offset >= buffer.length) {
+class UpstreamTimeoutError extends Error {}
+class ClientGoneError extends Error {}
+
+/**
+ * The upstream Content-Length, if it is the length of the body fetch gives us. fetch decompresses
+ * gzip/br responses, so a Content-Length alongside a Content-Encoding is the compressed size.
+ */
+export function usableContentLength(headers) {
+  const encoding = headers.get("content-encoding");
+  if (encoding && encoding.trim().toLowerCase() !== "identity") return null;
+  const length = headers.get("content-length");
+  return length !== null && /^\d+$/.test(length.trim()) ? Number(length) : null;
+}
+
+/** Splits incoming buffers into pieces of exactly `size` bytes; flush() returns the shorter remainder. */
+export function createChunker(size) {
+  let pending = Buffer.alloc(0);
+  return {
+    push(chunk) {
+      pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+      const pieces = [];
+      while (pending.length >= size) {
+        pieces.push(pending.subarray(0, size));
+        pending = pending.subarray(size);
+      }
+      return pieces;
+    },
+    flush() {
+      const rest = pending;
+      pending = Buffer.alloc(0);
+      return rest.length > 0 ? [rest] : [];
+    },
+  };
+}
+
+/** Write to the response, waiting while the client catches up. Rejects if the client disconnects. */
+function writeToClient(res, data) {
+  if (res.destroyed) return Promise.reject(new ClientGoneError());
+  if (res.write(data)) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      res.off("drain", onDrain);
+      res.off("close", onClose);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve();
+    };
+    const onClose = () => {
+      cleanup();
+      reject(new ClientGoneError());
+    };
+    res.on("drain", onDrain);
+    res.on("close", onClose);
+  });
+}
+
+/** A timer that only runs between start() and stop(). `ms` of 0 disables it. */
+function idleTimer(ms, onTimeout) {
+  let timer = null;
+  return {
+    start() {
+      if (ms > 0) {
+        clearTimeout(timer);
+        timer = setTimeout(onTimeout, ms);
+      }
+    },
+    stop() {
+      clearTimeout(timer);
+      timer = null;
+    },
+  };
+}
+
+/** Sends body chunks to the client, in exact `chunkSize` pieces when chunking is enabled. */
+function createClientWriter(res, chunkSize) {
+  const chunker = chunkSize > 0 ? createChunker(chunkSize) : null;
+  return {
+    async write(chunk) {
+      for (const piece of chunker ? chunker.push(chunk) : [chunk]) await writeToClient(res, piece);
+    },
+    async end() {
+      for (const piece of chunker ? chunker.flush() : []) await writeToClient(res, piece);
       res.end();
-      return;
-    }
-    res.write(buffer.slice(offset, offset + chunkSize));
-    offset += chunkSize;
-    setImmediate(sendNextChunk);
-  }
-  sendNextChunk();
+    },
+  };
 }
 
 /**
@@ -63,10 +138,21 @@ function setContentDisposition(res, filename) {
 }
 
 /**
+ * Validators from the upstream (or the cached copy's original headers), so clients can revalidate
+ * with If-None-Match / If-Modified-Since and get a 304.
+ */
+function setValidators(res, headers) {
+  if (headers.etag) res.setHeader("ETag", headers.etag);
+  if (headers["last-modified"]) res.setHeader("Last-Modified", headers["last-modified"]);
+}
+
+/**
  * @param {{ config: object, cache: object, logger: object, fetchImpl?: typeof fetch }} deps
  * @returns {(req, res, service: string, segments: string[]) => Promise<void>}
  */
 export function createProxyHandler({ config, cache, logger, fetchImpl = fetch }) {
+  const timeoutMs = (config.upstreamTimeout ?? 0) * 1000;
+
   return async function processRequest(req, res, service, segments) {
     logger.debug(`🔄 Processing request for service: ${service}`);
     logger.debug(`📝 URL segments:`, segments);
@@ -101,6 +187,7 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
     const targetUrl = buildUrl(svc.url, params);
     logger.debug(`🎯 Target URL: ${targetUrl}`);
 
+    const isHead = req.method === "HEAD";
     const { headers: upstreamHeaders, clientHeadersForwarded } = buildUpstreamHeaders(svc, req.headers);
     const cacheTimeout = svc.cache;
     const chunkedSize = svc.chunkedSize;
@@ -110,41 +197,45 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
     const useCache = cacheTimeout > 0 && !cacheBypassed;
     if (cacheBypassed) logger.debug(`🔑 Client headers forwarded: bypassing cache for this request`);
     const useChunking = chunkedSize > 0;
+    const cacheMode = cacheBypassed ? "BYPASS" : useCache ? "MISS" : "DISABLED";
 
-    if (useCache && serveFromCache()) return;
+    if (useCache && (await serveFromCache())) return;
+
+    // Aborted if the upstream sends nothing for UPSTREAM_TIMEOUT, or the client disconnects
+    const controller = new AbortController();
+    const timer = idleTimer(timeoutMs, () => controller.abort(new UpstreamTimeoutError()));
+    const onClientClose = () => {
+      if (!res.writableFinished) controller.abort(new ClientGoneError());
+    };
+    res.on("close", onClientClose);
+    let cacheWriter = null;
+    let bytes = 0;
 
     try {
       logger.debug(`🌐 Fetching from upstream...`);
-      const response = await fetchImpl(targetUrl, { headers: upstreamHeaders });
+      let response;
+      timer.start();
+      try {
+        // HEAD only needs the headers: ask the upstream for headers only, rather than downloading the body
+        response = await fetchImpl(targetUrl, { method: isHead ? "HEAD" : "GET", headers: upstreamHeaders, signal: controller.signal });
+      } finally {
+        timer.stop();
+      }
       logger.debug(`📡 Upstream response status: ${response.status}`);
 
       if (!response.ok) {
+        response.body?.cancel().catch(() => {});
         logger.error(`❌ Upstream fetch failed with status: ${response.status}`);
         return res.status(response.status).json({ error: "Upstream fetch failed" });
       }
 
-      const buffer = Buffer.from(await response.arrayBuffer());
       const contentType = response.headers.get("content-type") || "application/octet-stream";
-      logger.debug(`✅ Successfully fetched ${buffer.length} bytes`);
-
       // Original headers are kept in the cache metadata
       const originalHeaders = {};
       for (const [key, value] of response.headers) originalHeaders[key] = value;
+      const contentLength = usableContentLength(response.headers);
 
-      if (useCache && response.status === 200) {
-        const filePaths = cache.paths(service, cache.keyFor(targetUrl));
-        cache.write(filePaths, buffer, contentType, originalHeaders, targetUrl, req.originalUrl || req.url);
-      }
-
-      logger.info(`✅ Served ${service} request: ${buffer.length} bytes`);
-
-      res.locals.accessLog = {
-        service,
-        params,
-        targetUrl,
-        bytes: buffer.length,
-        cache: cacheBypassed ? "BYPASS" : useCache ? "MISS" : "DISABLED",
-      };
+      res.locals.accessLog = { service, params, targetUrl, bytes: 0, cache: cacheMode };
 
       res.setHeader("Content-Type", contentType);
       if (useCache) {
@@ -161,56 +252,186 @@ export function createProxyHandler({ config, cache, logger, fetchImpl = fetch })
         res.setHeader("Cache-Control", clientHeadersForwarded ? "private, no-store" : "no-cache");
       }
       setContentDisposition(res, params.filename || deriveFilenameFromUrl(targetUrl));
+      setValidators(res, originalHeaders);
+      if (useChunking) res.setHeader("Transfer-Encoding", "chunked");
+      else if (contentLength !== null) res.setHeader("Content-Length", contentLength.toString());
 
-      if (useChunking) {
-        logger.info(`📦 Sending chunked response: ${buffer.length} bytes in ${chunkedSize} byte chunks`);
-        sendChunkedResponse(res, buffer, chunkedSize);
-      } else {
-        res.setHeader("Content-Length", buffer.length.toString());
-        res.send(buffer);
+      if (isHead) {
+        logger.info(`✅ Served ${service} HEAD request`);
+        return res.end();
       }
+
+      // The client already has this version: answer 304. If caching, still download into the cache.
+      const notModified = req.fresh;
+      if (notModified) {
+        res.removeHeader("Content-Length");
+        res.removeHeader("Transfer-Encoding");
+        res.status(304).end();
+      }
+
+      if (useCache && response.status === 200 && response.body) {
+        cacheWriter = cache.openWriter(cache.paths(service, cache.keyFor(targetUrl)));
+      }
+      if (notModified && !cacheWriter) {
+        response.body?.cancel().catch(() => {});
+        logger.info(`✅ Served ${service} request: not modified`);
+        return;
+      }
+
+      const client = createClientWriter(res, chunkedSize);
+      // With a known length or chunking, stream from the first byte. Otherwise hold up to
+      // BUFFER_LIMIT so a small response can still be sent with a Content-Length.
+      let streaming = useChunking || contentLength !== null;
+      let held = [];
+      let heldBytes = 0;
+      // A client that was sent a Content-Length has the whole response once the last byte arrives,
+      // and its next request should find the cached copy: so when caching, the chunk that completes
+      // the body is kept back until the entry is committed. (Without a Content-Length, the client
+      // only knows the response is complete when it ends, which already happens after the commit.)
+      const holdBackLast = cacheWriter && !useChunking && contentLength !== null;
+      let lastChunk = null;
+
+      const reader = response.body?.getReader();
+      while (reader) {
+        timer.start();
+        let result;
+        try {
+          result = await reader.read();
+        } finally {
+          timer.stop();
+        }
+        if (result.done) break;
+
+        const chunk = Buffer.from(result.value.buffer, result.value.byteOffset, result.value.byteLength);
+        bytes += chunk.length;
+        if (cacheWriter) await cacheWriter.write(chunk);
+        if (notModified) continue;
+        if (streaming) {
+          if (holdBackLast && bytes >= contentLength) lastChunk = chunk;
+          else await client.write(chunk);
+        } else {
+          held.push(chunk);
+          heldBytes += chunk.length;
+          if (heldBytes > BUFFER_LIMIT) {
+            streaming = true;
+            await client.write(Buffer.concat(held));
+            held = [];
+          }
+        }
+      }
+
+      // Commit before finishing the response, so the client's next request finds the cached copy
+      if (cacheWriter) {
+        await cacheWriter.commit({ contentType, originalHeaders, proxiedUrl: targetUrl, requestUrl: req.originalUrl || req.url });
+        cacheWriter = null;
+      }
+      res.locals.accessLog.bytes = bytes;
+      if (notModified) {
+        logger.info(`✅ Served ${service} request: not modified (cached ${bytes} bytes)`);
+        return;
+      }
+      if (!streaming) res.setHeader("Content-Length", heldBytes.toString());
+      for (const chunk of lastChunk ? [lastChunk] : held) await client.write(chunk);
+      await client.end();
+      logger.info(`✅ Served ${service} request: ${bytes} bytes${useChunking ? ` in ${chunkedSize} byte chunks` : ""}`);
     } catch (err) {
-      logger.error(`💥 Error fetching target: ${err.message}`);
-      res.status(500).json({ error: "Failed to fetch target" });
+      cacheWriter?.abort();
+      if (res.locals.accessLog) res.locals.accessLog.bytes = bytes;
+      const reason = controller.signal.aborted ? controller.signal.reason : err;
+      if (reason instanceof ClientGoneError) {
+        logger.warn(`🔌 Client disconnected: stopped ${service} request after ${bytes} bytes`);
+        controller.abort(reason);
+      } else if (reason instanceof UpstreamTimeoutError) {
+        logger.error(`⏱️ Upstream sent no data for ${timeoutMs / 1000}s: gave up on ${service} request after ${bytes} bytes`);
+        respondWithError(504, "Upstream timed out");
+      } else {
+        logger.error(`💥 Error fetching target: ${err.message}`);
+        controller.abort(err);
+        respondWithError(500, "Failed to fetch target");
+      }
+    } finally {
+      timer.stop();
+      res.off("close", onClientClose);
     }
 
-    /** Send a fresh cached copy if there is one. Returns true if the response was sent. */
-    function serveFromCache() {
+    /** An error status if nothing has been sent yet; otherwise cut the response off so the client sees it is incomplete. */
+    function respondWithError(status, message) {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      for (const name of res.getHeaderNames()) {
+        if (!["access-control-allow-origin", "x-content-type-options"].includes(name)) res.removeHeader(name);
+      }
+      res.status(status).json({ error: message });
+    }
+
+    /** Send a fresh cached copy if there is one. Returns true if the cache is handling the response. */
+    async function serveFromCache() {
       const filePaths = cache.paths(service, cache.keyFor(targetUrl));
       if (!cache.isValid(filePaths, cacheTimeout)) return false;
 
       logger.debug(`💾 Serving from cache: ${filePaths.content}`);
-      const cached = cache.read(filePaths);
-      if (!cached) return false;
+      const entry = cache.open(filePaths);
+      if (!entry) return false;
+      const { metadata, size } = entry;
 
-      const cacheAgeSeconds = Math.floor((Date.now() - cached.metadata.timestamp) / 1000);
+      const cacheAgeSeconds = Math.floor((Date.now() - metadata.timestamp) / 1000);
       const cacheExpiresInSeconds = Math.max(0, cacheTimeout - cacheAgeSeconds);
-      const cacheExpiresAt = new Date(cached.metadata.timestamp + cacheTimeout * 1000);
+      const cacheExpiresAt = new Date(metadata.timestamp + cacheTimeout * 1000);
 
-      res.setHeader("Content-Type", cached.metadata.contentType || "application/octet-stream");
+      res.setHeader("Content-Type", metadata.contentType || "application/octet-stream");
       res.setHeader("X-Cache", "HIT");
       res.setHeader("X-Cache-Age", cacheAgeSeconds.toString());
       res.setHeader("X-Cache-Expires-In", cacheExpiresInSeconds.toString());
       res.setHeader("X-Cache-Expires-At", cacheExpiresAt.toISOString());
       res.setHeader("Cache-Control", `public, max-age=${cacheExpiresInSeconds}`);
-      setContentDisposition(res, params.filename || deriveFilenameFromUrl(cached.metadata.proxiedUrl || ""));
+      setContentDisposition(res, params.filename || deriveFilenameFromUrl(metadata.proxiedUrl || ""));
+      setValidators(res, metadata.originalHeaders || {});
 
-      res.locals.accessLog = {
-        service,
-        params,
-        targetUrl: cached.metadata.proxiedUrl || "",
-        bytes: cached.content.length,
-        cache: "HIT",
-      };
-      if (useChunking) {
-        logger.info(`✅ Served ${service} request from cache with chunking: ${cached.content.length} bytes (age: ${cacheAgeSeconds}s, chunk size: ${chunkedSize})`);
-        sendChunkedResponse(res, cached.content, chunkedSize);
-      } else {
-        res.setHeader("Content-Length", cached.content.length.toString());
-        logger.info(`✅ Served ${service} request from cache: ${cached.content.length} bytes (age: ${cacheAgeSeconds}s, expires in: ${cacheExpiresInSeconds}s)`);
-        res.send(cached.content);
+      res.locals.accessLog = { service, params, targetUrl: metadata.proxiedUrl || "", bytes: size, cache: "HIT" };
+
+      if (req.fresh) {
+        entry.close();
+        res.locals.accessLog.bytes = 0;
+        logger.info(`✅ Served ${service} request from cache: not modified (age: ${cacheAgeSeconds}s)`);
+        res.status(304).end();
+        return true;
+      }
+
+      if (useChunking) res.setHeader("Transfer-Encoding", "chunked");
+      else res.setHeader("Content-Length", size.toString());
+
+      if (isHead) {
+        entry.close();
+        logger.info(`✅ Served ${service} HEAD request from cache (age: ${cacheAgeSeconds}s)`);
+        res.end();
+        return true;
+      }
+
+      const detail = useChunking ? `chunk size: ${chunkedSize}` : `expires in: ${cacheExpiresInSeconds}s`;
+      try {
+        await streamFile(entry.createStream(), createClientWriter(res, chunkedSize));
+        logger.info(`✅ Served ${service} request from cache: ${size} bytes (age: ${cacheAgeSeconds}s, ${detail})`);
+      } catch (err) {
+        if (err instanceof ClientGoneError) {
+          logger.warn(`🔌 Client disconnected during cached ${service} response`);
+        } else {
+          logger.error(`Error reading cache files: ${err.message}`);
+          res.destroy();
+        }
       }
       return true;
     }
   };
+}
+
+/** Send a file stream to the client, closing the file if the client goes away. */
+async function streamFile(stream, client) {
+  try {
+    for await (const chunk of stream) await client.write(chunk);
+    await client.end();
+  } finally {
+    stream.destroy();
+  }
 }

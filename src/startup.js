@@ -17,6 +17,7 @@ export function logStartup(config, { logger, cache }) {
   log(`🗂️  Service configuration: ${config.source}`);
   log(`🔢 Parameter mode: ${config.positional ? "Positional ({1}, {2}, {3}, ...)" : "Named (key/value pairs)"}`);
   log(`💾 Cache directory: ${cache.dir}`);
+  log(`⏱️  Upstream timeout: ${config.upstreamTimeout > 0 ? `${config.upstreamTimeout} seconds without data` : "disabled"}`);
 
   const services = Object.entries(config.services);
   const cachingEnabled = services.some(([, svc]) => svc.cache > 0);

@@ -14,7 +14,8 @@ function openLogStream(filePath, label, logger) {
 export function formatTextEntry(entry) {
   const { timestamp, method, path: reqPath, ip, status, durationMs, service = "-", targetUrl = "-", bytes = "-", cache = "-" } = entry;
   const clean = (v) => String(v).replace(/[\r\n]+/g, "");
-  return `[${clean(timestamp)}] ${clean(status)} ${clean(method)} ${clean(reqPath)} ${clean(ip)} ${clean(bytes)}B ${clean(durationMs)}ms cache=${clean(cache)} service=${clean(service)} target=${clean(targetUrl)}\n`;
+  const incomplete = entry.incomplete ? " incomplete" : "";
+  return `[${clean(timestamp)}] ${clean(status)} ${clean(method)} ${clean(reqPath)} ${clean(ip)} ${clean(bytes)}B ${clean(durationMs)}ms cache=${clean(cache)} service=${clean(service)} target=${clean(targetUrl)}${incomplete}\n`;
 }
 
 /**
@@ -47,7 +48,8 @@ export function createAccessLog({ jsonPath, textPath, logger }) {
 
     const startTime = Date.now();
     const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.ip || "";
-    res.on("finish", () => {
+    // "close" also fires when the connection ends before the response is complete
+    res.on("close", () => {
       write({
         timestamp: new Date(startTime).toISOString(),
         method: req.method,
@@ -56,6 +58,7 @@ export function createAccessLog({ jsonPath, textPath, logger }) {
         status: res.statusCode,
         durationMs: Date.now() - startTime,
         ...(res.locals.accessLog || {}),
+        ...(res.writableFinished ? {} : { incomplete: true }),
       });
     });
     next();

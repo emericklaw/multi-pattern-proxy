@@ -2,7 +2,7 @@
 
 A **multi-pattern, wildcard-enabled CORS proxy** that fetches files and API responses from configurable upstream services (GitHub, GitLab, any HTTP API) using path-based parameters.
 
-You define each service as a URL pattern with `{placeholders}`. The proxy fills the placeholders from the request path, fetches the upstream URL, and returns the response, with optional caching, chunked streaming, allow-lists and access logging.
+You define each service as a URL pattern with `{placeholders}`. The proxy fills the placeholders from the request path, fetches the upstream URL, and returns the response, with optional caching, allow-lists and access logging. Responses are streamed, so large files start downloading immediately and don't fill the proxy's memory.
 
 ## How it works
 
@@ -32,7 +32,7 @@ Response:  returned to the client (and cached, if enabled for the service)
 * **Placeholder-based URL construction** (`{owner}`, `{repository}`, `{tag}`, `{filename}`, etc.)
 * **File caching system** with configurable timeouts for improved performance
 * **Enhanced cache metadata** with request URLs, proxied URLs, and original headers
-* **Chunked transfer encoding** with configurable chunk sizes for large file streaming
+* **Streaming responses**, with an idle timeout for stalled upstreams, `HEAD` and `304 Not Modified` support, and optional fixed-size chunked transfer encoding
 * **Client-supplied auth tokens:** users can send their own token (e.g. a GitHub API token) through the proxy, with automatic cache bypass
 * **Upstream request headers** per service, with `${ENV_VAR}` substitution for secrets
 * **Response headers** with automatic content-length calculation

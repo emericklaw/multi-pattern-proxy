@@ -3,11 +3,14 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { finished } from "node:stream/promises";
 
 /**
  * @param {{ dir?: string, timeouts: Record<string, number>, logger: object }} options
  *   timeouts: service name -> cache timeout in seconds (0 = caching disabled)
  */
+const TEMP_FILE_MAX_IDLE_MS = 60 * 60 * 1000;
+
 export function createCache({ dir = "/cache", timeouts, logger }) {
   function ensureDir(service) {
     const serviceDir = path.join(dir, service);
@@ -33,21 +36,39 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
     return ageSeconds < cacheTimeout;
   }
 
-  function read(filePaths) {
+  /**
+   * Open a cache entry for serving. Returns { metadata, size, createStream(options), close() }, or null
+   * if the files can't be read. The content file is opened straight away, so a concurrent
+   * replacement can't change what is served. Call createStream() (which then owns the open file)
+   * or close().
+   */
+  function open(filePaths) {
+    let fd;
     try {
       const metadata = JSON.parse(fs.readFileSync(filePaths.metadata, "utf8"));
-      const content = fs.readFileSync(filePaths.content);
-      return { metadata, content };
+      fd = fs.openSync(filePaths.content, "r");
+      const { size } = fs.fstatSync(fd);
+      return {
+        metadata,
+        size,
+        createStream: (options = {}) => fs.createReadStream(null, { ...options, fd }),
+        close: () => fs.closeSync(fd),
+      };
     } catch (err) {
+      if (fd !== undefined) fs.closeSync(fd);
       logger.error(`Error reading cache files: ${err.message}`);
       return null;
     }
   }
 
+  function tempName(file) {
+    return `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  }
+
   // Write to a temporary file, then rename over the target: a concurrent reader sees either the
   // complete old file or the complete new one, never a partly written file.
   function writeAtomic(file, data) {
-    const tmp = `${file}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+    const tmp = tempName(file);
     try {
       fs.writeFileSync(tmp, data);
       fs.renameSync(tmp, file);
@@ -57,9 +78,72 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
     }
   }
 
+  function buildMetadata({ contentType, originalHeaders = {}, proxiedUrl = "", requestUrl = "" }) {
+    return { proxiedUrl, requestUrl, contentType, timestamp: Date.now(), originalHeaders };
+  }
+
+  /**
+   * Stream a new entry into the cache. The content goes to a temporary file, which only replaces the
+   * cache entry when commit() is called after the whole body has arrived; abort() discards it.
+   * Cache write errors are logged, never thrown: they mustn't break the response being served.
+   * Returns { write(chunk): Promise, commit(metadataFields): Promise, abort() }.
+   */
+  function openWriter(filePaths) {
+    const tmp = tempName(filePaths.content);
+    let failed = null;
+    let stream = null;
+    // Opened synchronously, so abort() can't run before the file exists and leave it behind
+    try {
+      stream = fs.createWriteStream(null, { fd: fs.openSync(tmp, "w") });
+      stream.on("error", (err) => {
+        failed = err;
+      });
+    } catch (err) {
+      failed = err;
+    }
+    const discard = () => {
+      stream?.destroy();
+      fs.rmSync(tmp, { force: true });
+    };
+
+    return {
+      write(chunk) {
+        if (failed || !stream || stream.destroyed) return Promise.resolve();
+        if (stream.write(chunk)) return Promise.resolve();
+        return new Promise((resolve) => {
+          const done = () => {
+            stream.off("drain", done);
+            stream.off("close", done);
+            resolve();
+          };
+          stream.on("drain", done);
+          stream.on("close", done);
+        });
+      },
+      async commit(fields) {
+        try {
+          if (!failed) {
+            stream.end();
+            await finished(stream);
+          }
+          if (failed) throw failed;
+          // Content first: the metadata file's timestamp is what marks the entry as fresh
+          fs.renameSync(tmp, filePaths.content);
+          writeAtomic(filePaths.metadata, JSON.stringify(buildMetadata(fields), null, 2));
+          logger.debug(`📁 Cached files: ${filePaths.content} and ${filePaths.metadata}`);
+        } catch (err) {
+          discard();
+          logger.error(`Error writing cache files: ${err.message}`);
+        }
+      },
+      abort: discard,
+    };
+  }
+
+  /** Write a complete entry in one go. */
   function write(filePaths, content, contentType, originalHeaders = {}, proxiedUrl = "", requestUrl = "") {
     try {
-      const metadata = { proxiedUrl, requestUrl, contentType, timestamp: Date.now(), originalHeaders };
+      const metadata = buildMetadata({ contentType, originalHeaders, proxiedUrl, requestUrl });
       // Content first: the metadata file's timestamp is what marks the entry as fresh
       writeAtomic(filePaths.content, content);
       writeAtomic(filePaths.metadata, JSON.stringify(metadata, null, 2));
@@ -92,6 +176,19 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
     return { found: true, deleted };
   }
 
+  // A temporary file that hasn't been written to for an hour belongs to a download that was cut off
+  // when the process stopped (live downloads write to it until they finish or time out)
+  function removeAbandonedTemp(file) {
+    try {
+      if (Date.now() - fs.statSync(file).mtime.getTime() > TEMP_FILE_MAX_IDLE_MS) {
+        fs.rmSync(file, { force: true });
+        logger.debug(`🗑️ Removed abandoned temporary cache file: ${file}`);
+      }
+    } catch {
+      // Already gone (renamed into place or removed)
+    }
+  }
+
   /** Remove expired files for every service that has a cache timeout. Returns the number removed. */
   function cleanExpired() {
     let totalCleaned = 0;
@@ -108,6 +205,10 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
         try {
           let serviceCleaned = 0;
           for (const file of fs.readdirSync(serviceDir)) {
+            if (file.endsWith(".tmp")) {
+              removeAbandonedTemp(path.join(serviceDir, file));
+              continue;
+            }
             if (!file.endsWith(".cache")) continue;
             const baseName = file.slice(0, -6);
             const filePaths = { content: path.join(serviceDir, file), metadata: path.join(serviceDir, `${baseName}.meta`) };
@@ -153,5 +254,5 @@ export function createCache({ dir = "/cache", timeouts, logger }) {
     };
   }
 
-  return { dir, keyFor, paths, isValid, read, write, invalidate, cleanExpired, startScheduler };
+  return { dir, keyFor, paths, isValid, open, openWriter, write, invalidate, cleanExpired, startScheduler };
 }

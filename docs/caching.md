@@ -120,8 +120,9 @@ Each cached response includes comprehensive metadata stored in `.meta` files:
 
 ## Response Headers
 
-* **`Content-Length`**: Automatically calculated based on actual response content (when not using chunking)
-* **`Transfer-Encoding: chunked`**: Used when chunked_size is configured for streaming responses
+* **`Content-Length`**: Sent when the size is known: cached copies, upstream responses that state their size, and any response up to 1 MiB (see [Streaming](#streaming)). Not sent when `chunked_size` is set.
+* **`Transfer-Encoding: chunked`**: Used when `chunked_size` is set, and for responses over 1 MiB whose size the upstream didn't state
+* **`ETag`** and **`Last-Modified`**: Passed through from the upstream (also for cached copies), so clients can revalidate with `If-None-Match` / `If-Modified-Since` and get a `304 Not Modified`
 * **`X-Cache`**: Cache status (HIT, MISS, DISABLED, or BYPASS)
 * **`X-Cache-Age`**: Age of cached content in seconds
 * **`X-Cache-Expires-In`**: Seconds until cache expiration
@@ -132,7 +133,24 @@ Each cached response includes comprehensive metadata stored in `.meta` files:
 * **`Access-Control-Allow-Origin: *`**: Sent on every response, including errors
 * **`X-Content-Type-Options: nosniff`**: Sent on every response, so browsers don't treat proxied content as a different type (for example HTML) from the one declared
 
-Other upstream response headers (for example GitHub's `X-RateLimit-*` or `ETag`) are **not** passed to the client. They are stored in the cache metadata (`originalHeaders`) only.
+Other upstream response headers (for example GitHub's `X-RateLimit-*`) are **not** passed to the client. They are stored in the cache metadata (`originalHeaders`) only.
+
+## Streaming
+
+Responses are streamed: the proxy passes data to the client as it arrives from the upstream (or from the cache file), instead of downloading the whole file first. Large downloads start straight away, and memory use stays small however big the file is.
+
+* **Content-Length**: when the upstream states the size, it is passed on. When it doesn't (typically compressed API responses), up to 1 MiB is collected first so the response can still be sent with a `Content-Length`; anything larger is sent with chunked encoding.
+* **Caching while streaming**: the body is written to a temporary file as it streams, and only becomes the cached copy once the whole body has arrived. A download that is cut off (client disconnect, [`UPSTREAM_TIMEOUT`](environment.md#upstream_timeout), upstream error) leaves nothing in the cache. Temporary files left by a crash are removed by the cleanup job after an hour.
+* **Client disconnects**: the upstream download stops too.
+* **Errors part way through**: if the upstream fails after the response has started, the connection is closed so the client sees an incomplete download, not a short file that looks complete.
+
+## HEAD Requests
+
+A `HEAD` request returns the same headers as `GET` without the body. The proxy forwards it to the upstream as a `HEAD` request, so checking a file's size or existence doesn't download it. A fresh cached copy answers `HEAD` without contacting the upstream at all. `HEAD` responses aren't cached.
+
+## Conditional Requests
+
+The upstream's `ETag` and `Last-Modified` headers are passed to clients. A client that sends `If-None-Match` (or `If-Modified-Since`) with a matching value gets `304 Not Modified` and no body. This works for cached copies (using the headers stored when the copy was made) and for upstream fetches. On a cache miss the proxy still downloads the body into the cache while answering `304`.
 
 ## Chunked Transfer Encoding
 
@@ -155,8 +173,4 @@ URL_PATTERNS="downloads=https://cdn.example.com/{file}|cache:3600|chunked_size:3
 URL_PATTERNS="small=https://api.example.com/{path}|chunked_size:8192,large=https://files.example.com/{file}|chunked_size:65536"
 ```
 
-**Benefits:**
-- The client starts receiving data in chunks rather than in a single write
-- Works with both cached and fresh responses
-
-The proxy downloads the complete upstream response (or reads the complete cached file) into memory before sending it, so chunking does **not** reduce the proxy's memory use for large files.
+With `chunked_size`, the response is always sent with `Transfer-Encoding: chunked` and no `Content-Length`, in chunks of exactly `chunked_size` bytes (the last one may be smaller), for both cached and fresh responses. Use it for clients that need small, fixed-size pieces. All responses are [streamed](#streaming) whether or not `chunked_size` is set.

@@ -121,4 +121,18 @@ describe("access logs", () => {
     for (const file of [jsonLog, textLog]) expect(fs.readFileSync(file, "utf8")).not.toContain("SECRET-TOKEN");
   });
 
+  it("marks responses that were cut off as incomplete", async () => {
+    const dir = tempDir("mpp-logs-");
+    const jsonLog = path.join(dir, "access.json");
+    const textLog = path.join(dir, "access.txt");
+    proxy = await startProxy({
+      env: { ...positional, UPSTREAM_TIMEOUT: "0.3", ACCESS_LOG_FILE_JSON: jsonLog, ACCESS_LOG_FILE_TEXT: textLog },
+      services: [{ name: "s", url: `${upstream.url}/stall/1000/{1}` }],
+    });
+    await fetch(`${proxy.url}/service/s/a`).then((res) => res.text()).catch(() => {});
+
+    const [entry] = (await waitForLines(jsonLog, 1)).map((l) => JSON.parse(l));
+    expect(entry).toMatchObject({ status: 200, bytes: 7, incomplete: true });
+    expect((await waitForLines(textLog, 1))[0]).toMatch(/ 7B \d+ms cache=DISABLED service=s target=\S+ incomplete$/);
+  });
 });

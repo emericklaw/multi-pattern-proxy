@@ -31,6 +31,7 @@ describe("configuration errors stop startup with exit code 1", () => {
     ["invalid JSON", { URL_PATTERNS: '[{"name":' }, ["❌ URL_PATTERNS: invalid JSON - "]],
     ["a list entry that is not an object", { URL_PATTERNS: "[1]" }, ["   - service #1: must be an object"]],
     ["an empty list", { URL_PATTERNS: "[]" }, ["❌ URL_PATTERNS: no services defined"]],
+    ["an invalid UPSTREAM_TIMEOUT", { URL_PATTERN: "http://x", UPSTREAM_TIMEOUT: "30s" }, ['❌ UPSTREAM_TIMEOUT must be a number of seconds between 0 (no timeout) and 2147483 (got "30s")']],
     ["an unreadable CONFIG_FILE", { CONFIG_FILE: "/nonexistent/services.json" }, ["❌ CONFIG_FILE: unable to read /nonexistent/services.json - ENOENT"]],
     [
       "invalid service entries (all listed)",
@@ -108,6 +109,7 @@ describe("startup log", () => {
       "🔐 Cache management API key: abcd***",
       'curl -X DELETE http://localhost:3000/invalidate-cache/gs -H "Authorization: Bearer abcd***"',
       "⏰ Cache cleanup scheduler started (runs every 30 minutes)",
+      "⏱️  Upstream timeout: 30 seconds without data",
       "     URL pattern: https://api.github.com/search/repositories?q={1}&page={2}",
       "     Cache timeout: 60 seconds",
       "     Forwarded client headers: authorization (requests sending these bypass the cache)",
@@ -138,6 +140,11 @@ describe("startup log", () => {
     expect(output).toContain("  🔸 DEFAULT:");
     expect(output).toContain("🚫 Cache management disabled (no CACHE_API_KEY provided)");
     expect(output).toContain("🛡️  Allow-list: All requests allowed (no restrictions)");
+  });
+
+  it("describes a disabled upstream timeout", async () => {
+    const { output } = await start({ URL_PATTERN: "http://x/{a}", UPSTREAM_TIMEOUT: "0" });
+    expect(output).toContain("⏱️  Upstream timeout: disabled");
   });
 
   it("redacts credentials in TRACE request logs", async () => {

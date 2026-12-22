@@ -77,6 +77,7 @@ services:
   | `targetUrl` | Upstream URL fetched |
   | `bytes` | Response size in bytes |
   | `cache` | `HIT`, `MISS`, `DISABLED`, or `BYPASS` (the request sent a `forward_headers` header) |
+  | `incomplete` | Only present (`true`) when the connection closed before the whole response was sent: the client disconnected, or the upstream stopped sending ([`UPSTREAM_TIMEOUT`](environment.md#upstream_timeout)). `bytes` is then the amount received from the upstream. In the text log, the line ends with ` incomplete`. |
 
   ```json
   {"timestamp":"2026-04-12T16:48:11.710Z","method":"GET","path":"/service/github/1.14/Bruce-CYD-2432S028.bin","ip":"192.168.1.10","status":200,"durationMs":234,"service":"github","params":{"1":"1.14","2":"Bruce-CYD-2432S028.bin"},"targetUrl":"https://github.com/...","bytes":123456,"cache":"MISS"}
