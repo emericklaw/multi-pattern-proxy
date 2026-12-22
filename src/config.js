@@ -5,6 +5,7 @@
 //   URL_PATTERNS  - a JSON list of services, or the legacy "NAME=URL|cache:N,NAME2=URL2" string
 //   URL_PATTERN   - a single pattern served at the root (service name "DEFAULT")
 import fs from "node:fs";
+import net from "node:net";
 
 /** Thrown for invalid configuration. `lines` are the messages to log, in order, before exiting. */
 export class ConfigError extends Error {
@@ -225,6 +226,58 @@ function parseUpstreamTimeout(value) {
   return seconds;
 }
 
+// Cloudflare's published edge ranges (https://www.cloudflare.com/ips/), checked 2026-12-22
+export const CLOUDFLARE_IP_RANGES = [
+  "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18",
+  "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17",
+  "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+  "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32",
+  "2a06:98c0::/29", "2c0f:f248::/32",
+];
+
+// Named ranges understood by Express's "trust proxy" setting
+const TRUST_PROXY_PRESETS = new Set(["loopback", "linklocal", "uniquelocal"]);
+
+function isIpOrCidr(value) {
+  const [ip, prefix, extra] = value.split("/");
+  const family = net.isIP(ip);
+  if (!family || extra !== undefined) return false;
+  return prefix === undefined || (/^\d+$/.test(prefix) && Number(prefix) <= (family === 4 ? 32 : 128));
+}
+
+/**
+ * Parse TRUST_PROXY into a value for Express's "trust proxy" setting, which decides when
+ * X-Forwarded-For is believed for the client IP:
+ *   unset / "false"  -> false: the client IP is the connecting address
+ *   "true"           -> true: always trust X-Forwarded-For (only safe if every request comes via your proxy)
+ *   "2"              -> trust that many proxy hops in front of the app
+ *   "a, b, ..."      -> trust connections from these IPs, CIDR ranges and presets
+ *                       (loopback, linklocal, uniquelocal, cloudflare)
+ */
+export function parseTrustProxy(value) {
+  const trimmed = (value ?? "").trim();
+  if (trimmed === "" || trimmed.toLowerCase() === "false") return false;
+  if (trimmed.toLowerCase() === "true") return true;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+
+  const trusted = [];
+  const invalid = [];
+  for (const entry of trimmed.split(",").map((s) => s.trim()).filter(Boolean)) {
+    const lower = entry.toLowerCase();
+    if (lower === "cloudflare") trusted.push(...CLOUDFLARE_IP_RANGES);
+    else if (TRUST_PROXY_PRESETS.has(lower)) trusted.push(lower);
+    else if (isIpOrCidr(entry)) trusted.push(entry);
+    else invalid.push(`"${entry}"`);
+  }
+  if (invalid.length > 0) {
+    throw new ConfigError([
+      `❌ TRUST_PROXY: not an IP address, CIDR range or preset: ${invalid.join(", ")}`,
+      "   Use true, a number of proxy hops, or a comma-separated list of IPs, CIDR ranges and presets (loopback, linklocal, uniquelocal, cloudflare)",
+    ]);
+  }
+  return trusted;
+}
+
 /** Parse ALLOWED rules ("key=value;key=value,...") into objects of key -> anchored RegExp, with * wildcards. */
 export function parseAllowed(value = "") {
   return value
@@ -296,6 +349,8 @@ export function loadConfig(env, { logger, readFile = (p) => fs.readFileSync(p, "
     cacheApiKey: env.CACHE_API_KEY,
     cacheCleanupInterval: parseCleanupInterval(env.CACHE_CLEANUP_INTERVAL),
     upstreamTimeout: parseUpstreamTimeout(env.UPSTREAM_TIMEOUT),
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    trustProxySetting: (env.TRUST_PROXY ?? "").trim(),
     accessLogJson: env.ACCESS_LOG_FILE_JSON || null,
     accessLogText: env.ACCESS_LOG_FILE_TEXT || null,
     version: env.APP_VERSION || "DEV",

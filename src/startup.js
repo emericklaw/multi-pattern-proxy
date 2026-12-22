@@ -18,6 +18,14 @@ export function logStartup(config, { logger, cache }) {
   log(`🔢 Parameter mode: ${config.positional ? "Positional ({1}, {2}, {3}, ...)" : "Named (key/value pairs)"}`);
   log(`💾 Cache directory: ${cache.dir}`);
   log(`⏱️  Upstream timeout: ${config.upstreamTimeout > 0 ? `${config.upstreamTimeout} seconds without data` : "disabled"}`);
+  if (config.trustProxy === false) {
+    log("🌐 Trusted proxies: none (client IP is the connecting address; X-Forwarded-For is ignored)");
+  } else {
+    log(`🌐 Trusted proxies: ${config.trustProxySetting}`);
+    if (config.trustProxy === true) {
+      logger.warn("⚠️  TRUST_PROXY=true believes X-Forwarded-For from any client: only use it if every request reaches the proxy through your load balancer");
+    }
+  }
 
   const services = Object.entries(config.services);
   const cachingEnabled = services.some(([, svc]) => svc.cache > 0);

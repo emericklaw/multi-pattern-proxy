@@ -47,7 +47,9 @@ export function createAccessLog({ jsonPath, textPath, logger }) {
     if (!jsonStream && !textStream) return next();
 
     const startTime = Date.now();
-    const ip = (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.ip || "";
+    // req.ip only uses X-Forwarded-For when the connection comes from a trusted proxy (TRUST_PROXY):
+    // otherwise any client could choose the IP that gets logged
+    const ip = req.ip || "";
     // "close" also fires when the connection ends before the response is complete
     res.on("close", () => {
       write({

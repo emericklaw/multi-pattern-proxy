@@ -16,6 +16,8 @@ export const DEFAULT_CACHE_DIR = "/cache";
 export function createApp(config, { logger = createLogger("INFO"), cacheDir = DEFAULT_CACHE_DIR, fetchImpl } = {}) {
   const app = express();
   app.disable("x-powered-by");
+  // Which proxies' X-Forwarded-For to believe for req.ip (TRUST_PROXY); by default none
+  app.set("trust proxy", config.trustProxy ?? false);
 
   const timeouts = Object.fromEntries(Object.entries(config.services).map(([name, svc]) => [name, svc.cache]));
   const cache = createCache({ dir: cacheDir, timeouts, logger });

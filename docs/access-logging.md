@@ -69,7 +69,7 @@ services:
   | `timestamp` | ISO 8601 request start time |
   | `method` | HTTP method (`GET`, etc.) |
   | `path` | Full request path including query string |
-  | `ip` | Client IP (honours `X-Forwarded-For`) |
+  | `ip` | Client IP: the connecting address, or the address from `X-Forwarded-For` when the connection comes from a proxy listed in [`TRUST_PROXY`](environment.md#trust_proxy) |
   | `status` | HTTP response status code |
   | `durationMs` | Request duration in milliseconds |
   | `service` | Matched service name |

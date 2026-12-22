@@ -22,6 +22,8 @@ For detailed request processing, set `LOG_LEVEL=DEBUG` or `LOG_LEVEL=TRACE`. Cre
 | `403` / `429` from a GitHub service | GitHub rate limit reached. Anonymous requests share the proxy server's limit, so clients should send their own token. See [Authentication](authentication.md). |
 | `504 Upstream timed out` | The upstream sent nothing for [`UPSTREAM_TIMEOUT`](environment.md#upstream_timeout) seconds (default 30). Raise it for slow upstreams, or set `0` to disable. |
 | Downloads stop part way, and the access log says `incomplete` | The client disconnected, or the upstream stopped sending for `UPSTREAM_TIMEOUT` seconds after the download had started. Check the log for `🔌 Client disconnected` or `⏱️ Upstream sent no data`. |
+| Every access log entry shows the same private IP | That's your reverse proxy's or `cloudflared`'s address: set [`TRUST_PROXY`](environment.md#trust_proxy) so its `X-Forwarded-For` header is used. |
+| `TRUST_PROXY: not an IP address, CIDR range or preset` | An entry in `TRUST_PROXY` is misspelt or not a valid address/range. Presets are `loopback`, `linklocal`, `uniquelocal` and `cloudflare`. |
 | `UPSTREAM_TIMEOUT must be a number of seconds ...` | The value isn't a number of seconds from 0 to 2147483 (no units such as `30s`). |
 | `500 Failed to fetch target` | The upstream couldn't be reached (DNS failure, connection refused, TLS error). Check the logs for the underlying error. |
 | `500 Internal server error` | An unexpected error inside the proxy, for example a cache directory (`/cache`) that can't be written. The log has a `💥 Unhandled error` line with the details. |

@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  CLOUDFLARE_IP_RANGES,
   ConfigError,
   describeHeaderValue,
   loadConfig,
   parseAllowed,
   parseJsonServices,
   parseLegacyPatterns,
+  parseTrustProxy,
   resolveEnvRefs,
 } from "../src/config.js";
 
@@ -78,6 +80,7 @@ describe("loadConfig: configuration source", () => {
       cacheApiKey: undefined,
       cacheCleanupInterval: 1800,
       upstreamTimeout: 30,
+      trustProxy: false,
       accessLogJson: null,
       accessLogText: null,
       version: "DEV",
@@ -263,12 +266,52 @@ describe("loadConfig: validation of other settings", () => {
     expect(timeout("2.5")).toBe(2.5);
   });
 
+  it("reads TRUST_PROXY", () => {
+    const config = loadConfig({ URL_PATTERN: "http://x", TRUST_PROXY: " loopback, cloudflare " });
+    expect(config.trustProxy).toEqual(["loopback", ...CLOUDFLARE_IP_RANGES]);
+    expect(config.trustProxySetting).toBe("loopback, cloudflare");
+  });
+
   it("validates legacy URL_PATTERNS service names like JSON ones", () => {
     expect(configError(() => loadConfig({ URL_PATTERNS: "ok=http://a,../../etc=http://b,my svc=http://c,..=http://d" })).lines).toEqual([
       "❌ Invalid service configuration in URL_PATTERNS:",
       '   - service "../../etc": "name" may only contain letters, numbers, "_", "." and "-"',
       '   - service "my svc": "name" may only contain letters, numbers, "_", "." and "-"',
       '   - service "..": "name" may only contain letters, numbers, "_", "." and "-"',
+    ]);
+  });
+});
+
+
+describe("parseTrustProxy", () => {
+  it("trusts nothing by default", () => {
+    for (const value of [undefined, "", "  ", "false", "FALSE"]) expect(parseTrustProxy(value)).toBe(false);
+  });
+
+  it("accepts true and a number of hops", () => {
+    expect(parseTrustProxy("true")).toBe(true);
+    expect(parseTrustProxy("2")).toBe(2);
+  });
+
+  it("accepts IPs, CIDR ranges and presets, expanding cloudflare to its published ranges", () => {
+    expect(parseTrustProxy("10.0.0.1, 172.16.0.0/12,::1, fd00::/8, LinkLocal, uniquelocal")).toEqual([
+      "10.0.0.1",
+      "172.16.0.0/12",
+      "::1",
+      "fd00::/8",
+      "linklocal",
+      "uniquelocal",
+    ]);
+    const cloudflare = parseTrustProxy("cloudflare");
+    expect(cloudflare).toEqual(CLOUDFLARE_IP_RANGES);
+    expect(cloudflare).toContain("173.245.48.0/20");
+    expect(cloudflare).toContain("2606:4700::/32");
+  });
+
+  it("rejects anything else, listing every invalid entry", () => {
+    expect(configError(() => parseTrustProxy("loopback, 10.0.0.0/33, 1.2.3, cloudfare, ::1/129, 10.0.0.1/8/2")).lines).toEqual([
+      '❌ TRUST_PROXY: not an IP address, CIDR range or preset: "10.0.0.0/33", "1.2.3", "cloudfare", "::1/129", "10.0.0.1/8/2"',
+      "   Use true, a number of proxy hops, or a comma-separated list of IPs, CIDR ranges and presets (loopback, linklocal, uniquelocal, cloudflare)",
     ]);
   });
 });

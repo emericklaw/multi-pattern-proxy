@@ -121,6 +121,32 @@ describe("access logs", () => {
     for (const file of [jsonLog, textLog]) expect(fs.readFileSync(file, "utf8")).not.toContain("SECRET-TOKEN");
   });
 
+  describe("client IP", () => {
+    // The test client connects from 127.0.0.1 (or ::ffff:127.0.0.1 when the server listens on all interfaces)
+    const LOCAL = /^(::ffff:)?127\.0\.0\.1$/;
+    const cases = [
+      [undefined, LOCAL],
+      ["loopback", "203.0.113.9"],
+      ["1", "203.0.113.9"],
+      ["127.0.0.1, ::1", "203.0.113.9"],
+      ["true", "198.51.100.7"],
+      ["cloudflare", LOCAL],
+      ["10.0.0.0/8", LOCAL],
+    ];
+
+    it.each(cases)("with TRUST_PROXY=%j it is %s", async (trustProxy, expected) => {
+      const jsonLog = path.join(tempDir("mpp-logs-"), "access.json");
+      const env = { ...positional, ACCESS_LOG_FILE_JSON: jsonLog };
+      if (trustProxy !== undefined) env.TRUST_PROXY = trustProxy;
+      proxy = await startProxy({ env, services: [{ name: "s", url: `${upstream.url}/ip/{1}` }] });
+
+      // The client claims an address; the load balancer appends the address it saw
+      await fetch(`${proxy.url}/service/s/a`, { headers: { "X-Forwarded-For": "198.51.100.7, 203.0.113.9" } });
+      const [entry] = (await waitForLines(jsonLog, 1)).map((l) => JSON.parse(l));
+      expect(entry.ip).toMatch(expected instanceof RegExp ? expected : new RegExp(`^${expected.replace(/\./g, "\\.")}$`));
+    });
+  });
+
   it("marks responses that were cut off as incomplete", async () => {
     const dir = tempDir("mpp-logs-");
     const jsonLog = path.join(dir, "access.json");
