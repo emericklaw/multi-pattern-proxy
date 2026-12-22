@@ -1,0 +1,35 @@
+# Dependabot version updates. Every update arrives as a pull request, tested by .github/workflows/test.yml.
+# Security updates are enabled separately in Settings → Code security.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # One PR for all minor/patch updates to runtime dependencies...
+      production-dependencies:
+        dependency-type: production
+        update-types: [minor, patch]
+      # ...and one for dev dependencies (Vitest, nodemon)
+      development-dependencies:
+        dependency-type: development
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    ignore:
+      # Move between Node.js LTS majors by hand; Dependabot would also offer short-lived odd-numbered releases
+      - dependency-name: node
+        update-types: ["version-update:semver-major"]

@@ -1,5 +1,5 @@
-# Use Node.js 20 slim
-FROM node:20-slim
+# Use Node.js 24 (LTS) slim
+FROM node:24-slim
 
 # App version, set via --build-arg at build time (defaults to DEV for local builds)
 ARG APP_VERSION=DEV
