@@ -10,7 +10,7 @@ Request:  GET /service/gs/flipper/2
 Upstream: GET https://api.github.com/search/repositories?q=flipper&page=2
 ```
 
-**📚 Full documentation: <https://emericklaw.github.io/multi-pattern-proxy/>**
+**📚 Full documentation: <https://github.emericklaw.co.uk/multi-pattern-proxy/>**
 
 ## Features
 
@@ -62,7 +62,7 @@ curl -OJ http://localhost:3000/service/releases/twbs/bootstrap/v5.3.8/bootstrap-
 
 ## Documentation
 
-The documentation is published at **<https://emericklaw.github.io/multi-pattern-proxy/>**. The same pages can be read on GitHub in [`docs/`](docs/):
+The documentation is published at **<https://github.emericklaw.co.uk/multi-pattern-proxy/>**. The same pages can be read on GitHub in [`docs/`](docs/):
 
 | Page | Covers |
 |---|---|

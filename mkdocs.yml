@@ -1,6 +1,6 @@
 site_name: Multi-Pattern Proxy
 site_description: A multi-pattern, wildcard-enabled CORS proxy with placeholder-based URL patterns, caching and client-supplied auth tokens.
-site_url: https://emericklaw.github.io/multi-pattern-proxy/
+site_url: https://github.emericklaw.co.uk/multi-pattern-proxy/
 repo_url: https://github.com/emericklaw/multi-pattern-proxy
 repo_name: emericklaw/multi-pattern-proxy
 edit_uri: edit/master/docs/
